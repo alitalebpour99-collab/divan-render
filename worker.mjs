@@ -18,7 +18,9 @@
 // itself: it does not start while memory is short or the processors are busy
 // (a build of some other app, say), and it gives a render up when memory runs
 // out under it. On 10 October 2026 a render and a deploy met, and every site
-// on the server stopped answering for some minutes.
+// on the server stopped answering for some minutes. Nothing is started in the
+// server's quiet window, 16:30-18:30 UTC (quiet.mjs): Manshur's Reel window.
+// This worker never posts or schedules: the site holds every Reel for the owner.
 //
 // Nothing of a Reel's content is printed: a Reel is the owner's to see first.
 import fs from "node:fs";
@@ -33,6 +35,7 @@ import { GateRefusal, enforce, enforceDecision, planChecks, verdict } from "./ga
 import { contactSheets, qa as qualityGate } from "./qa.mjs";
 import { dropVoice, duckOf, voiceFiles } from "./voice.mjs";
 import { score } from "./music.mjs";
+import { inQuiet, quietFor } from "./quiet.mjs";
 
 const SITE = (process.env.DIVAN_URL ?? "https://divan.ahura.cloud").replace(/\/+$/, "");
 const SECRET = process.env.DIVAN_RENDER_SECRET ?? "";
@@ -219,6 +222,7 @@ async function render(job) {
   let tight = 0;
   let gaveUp = false;
   let slow = false;
+  let quiet = false;
   // where the render is, for the log: each stage, then every tenth of the frames with the time it took
   let reached = "start";
   const step = (what) => {
@@ -231,6 +235,12 @@ async function render(job) {
     cancel();
   }, RENDER_MAX_MS);
   const watch = setInterval(() => {
+    // Manshur's Reel window opened while this Reel was still drawing (quiet.mjs): given up, offered again afterwards
+    if (inQuiet() && !quiet) {
+      quiet = true;
+      console.log(`Reel ${job.id}: the quiet window began (${reached}); giving this render up`);
+      cancel();
+    }
     const m = machine();
     tight = m && m.freeMb < ABORT_FREE_MB ? tight + 1 : 0;
     if (tight >= 2 && !gaveUp) {
@@ -323,7 +333,7 @@ async function render(job) {
   } catch (e) {
     state.failed += 1;
     // the message of a render error may quote the content: only its first line, cut short, goes to the site, and none of it to the log
-    const reason = e instanceof GateRefusal ? e.message : gaveUp ? "the server ran short of memory; the render was given up and will be tried again" : slow ? `drawing took longer than ${Math.round(RENDER_MAX_MS / 60_000)} minutes (${reached}); it will be tried again` : String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 240);
+    const reason = e instanceof GateRefusal ? e.message : gaveUp ? "the server ran short of memory; the render was given up and will be tried again" : quiet ? "the render ran into the server's quiet window (16:30-18:30 UTC); it will be tried again after it" : slow ? `drawing took longer than ${Math.round(RENDER_MAX_MS / 60_000)} minutes (${reached}); it will be tried again` : String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 240);
     console.log(`Reel ${job.id} (${job.format}): failed after ${Math.round((Date.now() - t0) / 1000)} s`);
     // a refusal of the gate (on the plan or on the file) would come back the same on every try (the same props, the same kept
     // voice): it says so (`final`), and the site fails it at once instead of drawing it twice more (2026-12-11, «check before you make»)
@@ -365,11 +375,19 @@ async function pass() {
   let taken = 0;
   if (Date.now() < HOLD_UNTIL) return taken;
   for (;;) {
+    // never inside the server's quiet window (16:30-18:30 UTC, Manshur's Reels), nor so close before it that a Reel would still be drawing then
+    const hush = quietFor();
+    if (hush) {
+      if (!taken) console.log(`quiet window ${hush} UTC: no Reel is started now`);
+      return taken;
+    }
     // a look first: it costs the site nothing and claims nothing
     const { waiting } = await call("?peek=1&can=story");
     state.lastLook = new Date().toISOString();
     if (!waiting) return taken;
     if (!(await waitForQuiet())) return taken;
+    // the wait for the other renderer may have run up to the quiet window
+    if (quietFor()) return taken;
     // this bundle holds the Story's composition and the carousel's, and says so: the site hands them only to a renderer that can draw them
     const { jobs } = await call("?max=1&can=story");
     if (!jobs?.length) return taken;

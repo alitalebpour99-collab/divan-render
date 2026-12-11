@@ -25,6 +25,18 @@ The sections below describe formats that were retired on 21 Nov 2026; they are k
 
 ## Where it runs
 
+**Since 29 November 2026 (confirmed 11 December): on Ahura's shared render worker** (Coolify app
+`ahura-render-worker`, https://render.ahura.cloud/health), job `divan`: every quarter of an hour it peeks
+`/api/social/work?peek=1&can=story`; when a Reel waits it fetches the public copy (`divan-render`, main) and runs
+`node build.mjs && node worker.mjs` once, one job at a time on the host, two tabs. The worker starts nothing in the
+quiet window 16:30-18:30 UTC or in the 30 minutes before it (`quiet.mjs`, `QUIET_UTC`, `QUIET_LEAD_MINUTES`) and gives
+up a render the window catches. While it draws, the site's `/api/social/busy` says `busy: true`. The worker never
+posts or schedules: the site holds each Reel for the owner. The old app `divan-video` stays stopped (two renderers
+would take the same Reels). GitHub Actions are not used (the workflows below are switched off). A test Reel through
+the real worker without the site: `review/server-check-1211/` (by-hand job `divan-test`).
+
+The older notes:
+
 **On GitHub, in the public copy of this folder**
 ([alitalebpour99-collab/divan-render](https://github.com/alitalebpour99-collab/divan-render)),
 every quarter of an hour (`.github/workflows/render.yml`): `node worker.mjs` in

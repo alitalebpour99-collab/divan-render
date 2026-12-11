@@ -27,6 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { bundle } from "@remotion/bundler";
 import { makeCancelSignal, renderMedia, renderStill, selectComposition } from "@remotion/renderer";
+import { faststart } from "./faststart.mjs";
 import { finish } from "./finish.mjs";
 import { GateRefusal, enforce, enforceDecision, planChecks, verdict } from "./gate.mjs";
 import { contactSheets, qa as qualityGate } from "./qa.mjs";
@@ -207,6 +208,8 @@ async function render(job) {
   if (job.format === "cards") return renderPictures(job, serve, t0);
   const video = path.resolve("out", `${job.name}.mp4`);
   const cover = path.resolve("out", `${job.name}.jpg`);
+  // the small upright picture Telegram shows before the video plays (320 wide, 9:16)
+  const thumb = path.resolve("out", `${job.name}-thumb.jpg`);
   const music = `music-${job.name}.wav`;
   const chromiumOptions = { gl: GL };
   // the server is slow and shared: the page gets two minutes to draw a frame before a render counts as stuck (the default half minute failed a Reel on a busy day)
@@ -244,6 +247,8 @@ async function render(job) {
     const tile = await selectComposition({ serveUrl: serve, id: "cover", inputProps: tileProps, chromiumOptions, timeoutInMilliseconds });
     await renderStill({ composition: tile, serveUrl: serve, output: cover, inputProps: tile.props, imageFormat: "jpeg", jpegQuality: 92, chromiumOptions, timeoutInMilliseconds, cancelSignal });
     step("tile drawn");
+    // the same tile, small, for the chat preview; a Reel goes without it when it cannot be drawn
+    await renderStill({ composition: tile, serveUrl: serve, output: thumb, inputProps: tile.props, imageFormat: "jpeg", jpegQuality: 80, scale: 320 / tile.width, chromiumOptions, timeoutInMilliseconds, cancelSignal }).catch(() => fs.rmSync(thumb, { force: true }));
     // the score is made for this Reel's own length
     // the narrator's lines go in first: the composition places them, and waits for them, which sets the Reel's length
     const voiceIn = voiceFiles(job.voice, path.join(serve, "public"), job.name);
@@ -279,6 +284,8 @@ async function render(job) {
     };
     await renderMedia({ composition, serveUrl: serve, codec: "h264", crf: 20, pixelFormat: "yuv420p", audioCodec: "aac", audioBitrate: "160k", inputProps, outputLocation: video, concurrency: CONCURRENCY, chromiumOptions, cancelSignal, timeoutInMilliseconds, onProgress });
     console.log(`Reel ${job.id}: ${finish(video, seconds)}`);
+    // the index in front of the media, so the Reel starts playing before it has all arrived (no ffmpeg here)
+    console.log(`Reel ${job.id}: ${faststart(video)}`);
     // the set style's gate on the finished file: a Reel that fails is not handed back, the owner reads why in plain Persian
     if (Array.isArray(composition.props.qc)) {
       const result = enforceDecision({ qc: composition.props.qc, file: video });
@@ -306,6 +313,10 @@ async function render(job) {
     ]) {
       await call(`?id=${job.id}&file=${kind}`, { method: "POST", headers: { "content-type": type }, body: fs.readFileSync(file) });
     }
+    // optional: a site that does not know «thumb» yet refuses it, and Telegram then draws its own
+    if (fs.existsSync(thumb) && fs.statSync(thumb).size < 200_000) {
+      await call(`?id=${job.id}&file=thumb`, { method: "POST", headers: { "content-type": "image/jpeg" }, body: fs.readFileSync(thumb) }, 1).catch(() => step("thumb not taken"));
+    }
     await call(`?id=${job.id}&done=1`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds, ...(quality ? { qa: quality } : {}) }) });
     state.rendered += 1;
     console.log(`Reel ${job.id} (${job.format}): ${seconds.toFixed(1)} s of video, ${(fs.statSync(video).size / 1e6).toFixed(1)} MB, rendered and handed back in ${Math.round((Date.now() - t0) / 1000)} s`);
@@ -314,11 +325,13 @@ async function render(job) {
     // the message of a render error may quote the content: only its first line, cut short, goes to the site, and none of it to the log
     const reason = e instanceof GateRefusal ? e.message : gaveUp ? "the server ran short of memory; the render was given up and will be tried again" : slow ? `drawing took longer than ${Math.round(RENDER_MAX_MS / 60_000)} minutes (${reached}); it will be tried again` : String(e instanceof Error ? e.message : e).split("\n")[0].slice(0, 240);
     console.log(`Reel ${job.id} (${job.format}): failed after ${Math.round((Date.now() - t0) / 1000)} s`);
-    await call(`?id=${job.id}&failed=1`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ error: reason }) }).catch(() => undefined);
+    // a refusal of the gate (on the plan or on the file) would come back the same on every try (the same props, the same kept
+    // voice): it says so (`final`), and the site fails it at once instead of drawing it twice more (2026-12-11, «check before you make»)
+    await call(`?id=${job.id}&failed=1`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ error: reason, ...(e instanceof GateRefusal ? { final: true } : {}) }) }).catch(() => undefined);
   } finally {
     clearInterval(watch);
     clearTimeout(tooLong);
-    for (const file of [video, cover, path.join(serve, "public", music)]) fs.rmSync(file, { force: true });
+    for (const file of [video, cover, thumb, path.join(serve, "public", music)]) fs.rmSync(file, { force: true });
     dropVoice(path.join(serve, "public"), job.name);
     state.lastReel = new Date().toISOString();
   }

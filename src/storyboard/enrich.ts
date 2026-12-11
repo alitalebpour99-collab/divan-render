@@ -4,6 +4,7 @@
 // traced route, then the names of the ports, cities and seas in view, one by one. No incident, no figure, no claim
 // is ever added: a pin, a callout or a zone only comes from the writer, who has the reports.
 // Pure and idempotent: the site runs it on a draft, the renderer again on what it draws (Root.tsx).
+import { isGeographic } from "./acts";
 import { geoDistance } from "d3-geo";
 import { LANES } from "../map-engine/lanes";
 import { PLACES_FA } from "../map-engine/names";
@@ -63,6 +64,8 @@ export function groundFor(look: Look, have: Mark[], want: number): Mark[] {
 export function enrich(content: ReelContent): ReelContent {
   // round 8: the content was already brought to numbered discs and a legend (a second pass changes nothing)
   if (content.legend) return content;
+  // owner, 3 Dec 2026: a topic that is not a place is told on the desk (acts.ts); the ground is not brought in for it
+  if (content.room === "desk" || (!content.room && !isGeographic(content))) return { ...content, room: "desk" };
   // the topic's own objects first (a tanker, a missile, a rig …; owner, 21 Nov 2026): the ground only fills what is left
   const c = withObjects(sourcedZones(content));
   const norm = (s: string | undefined) => String(s ?? "").replace(/[\s،,٫.«»:]/g, "");

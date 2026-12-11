@@ -3,13 +3,64 @@
 // the render (video/qa.mjs): frozen picture, sync, legibility, loop, loudness, darkness, the vision score.
 import { TEMPLATES, recipeProblems } from "./templates";
 import type { ReelContent, Storyboard } from "./types";
-import { readFrames, wordsIn } from "./director";
+import { readFrames, scriptTokens, wordsIn } from "./director";
+import { actProblems, actsOf, isGeographic } from "./acts";
 import { textIssues } from "./textcheck";
 
 /** How long a Reel may run (owner, 21 Nov 2026): as long as its content needs to be read and understood, within these. */
-export const LENGTH = { reels: [15, 90], youtube: [15, 600] } as const;
+// owner, 3 Dec 2026: a Reel runs 30 to 40 s (the director holds a short one's question until 30 s)
+export const LENGTH = { reels: [30, 40.05], youtube: [15, 600] } as const;
 
 export type Check = { id: string; ok: boolean; detail: string; fa: string };
+
+// ---------- the length, told to the writer and checked with a way back (review of #36, 4 Dec 2026) ----------
+// The 30–40 s rule used to live only here: the writers (lib/agents/maps.ts, decision.ts) were never told it, and a
+// draft over 40 s was dropped with a one-line reason nobody read. Now the writers get the target in their prompt
+// (lengthBrief), a draft is measured before it is kept (draftSeconds), and a long one goes back to its writer once
+// with the measured overshoot (lengthRetry); only a second miss is refused, in plain words (lengthProblem).
+
+/** How fast the narrator reads, in letters a second (spaces included), measured on the real voice: Sara, eleven_v4,
+ *  Divan's settings, 4 Dec 2026, 431 letters in 43.7 s. (director.ts guessWords assumes 13, a third too fast: the
+ *  PR's own desk sample, 413 letters, measured 37 s on guessed words and would run over 40 s once voiced.) */
+export const LETTERS_PER_SECOND = 10;
+/** What a Reel spends besides its words (leads, pads, the poll's reading time): 5 to 6.5 s on the storyboard samples
+ *  that are not held to 30 s (divan-abqaiq, -desk, -table3), 12.5 s on the card-layout divan-today; the brief uses 6. */
+const SILENT_SECONDS = 6;
+
+/** The narrated letters that fill a Reel's seconds: what the writer is asked for, and (most) what the site's voice
+ *  keeps (lib/social/voice.ts DECISION_NARRATION_MAX; at 270 it dropped every line past ~27 s, so a 30–40 s script
+ *  lost its last roads and the poll was held silent to reach 30 s). */
+export function narrationLetters(platform: keyof typeof LENGTH = "reels"): { least: number; most: number } {
+  const [lo, hi] = LENGTH[platform];
+  return { least: Math.round((lo - SILENT_SECONDS) * LETTERS_PER_SECOND), most: Math.round((Math.floor(hi) - SILENT_SECONDS) * LETTERS_PER_SECOND) };
+}
+
+/** The words for the writer's prompt: the time the Reel has, and the letters that fill it. */
+export function lengthBrief(platform: keyof typeof LENGTH = "reels"): string {
+  const [lo, hi] = LENGTH[platform];
+  const { least, most } = narrationLetters(platform);
+  return `LENGTH (owner, 3 Dec 2026): the finished Reel runs ${lo} to ${Math.floor(hi)} seconds in all: the hook, every narrated line, the reading pauses and the poll. The narrator reads about ${LETTERS_PER_SECOND} letters a second and about ${SILENT_SECONDS} s go to pauses and the poll, so all the narrated lines together (every say_ field) come to about ${least} to ${most} letters, spaces included, numbers counted as they are said in words; never more than ${most} (the narrator stops there). A shorter script is not padded with words: its question simply stays on screen until ${lo} s. A longer one is measured and sent back to you to cut. Cut a whole clause rather than squeezing words.`;
+}
+
+/** The note that sends a long draft back to its writer, with what to cut. */
+export function lengthRetry(seconds: number, platform: keyof typeof LENGTH = "reels"): string {
+  const [, hi] = LENGTH[platform];
+  const over = Math.max(1, Math.ceil(seconds - Math.floor(hi)));
+  return `YOUR LAST DRAFT RAN ABOUT ${seconds.toFixed(1)} s; the Reel must end by ${Math.floor(hi)} s. Write it again with the same facts and sources, about ${over} s shorter: cut about ${over * LETTERS_PER_SECOND} letters from the narrated lines (drop a clause or a whole line that the screen already shows), keep every number exact.`;
+}
+
+/** The owner's words for a Reel over its length (lengthProblem fa): the site (lib/social/run.ts) knows the refusal by them. */
+export const TOO_LONG = /ثانیه شد و بیش از [۰-۹0-9]+ ثانیه است/;
+
+/** Why a length is refused, for the owner (fa) and the log (detail); null when it fits. */
+export function lengthProblem(seconds: number, platform: keyof typeof LENGTH = "reels"): { detail: string; fa: string } | null {
+  const [lo, hi] = LENGTH[platform];
+  if (seconds >= lo && seconds <= hi) return null;
+  const fa = (n: number) => n.toLocaleString("fa-IR", { maximumFractionDigits: 1 });
+  return seconds > hi
+    ? { detail: `${seconds.toFixed(1)} s, over the ${Math.floor(hi)} s limit for ${platform}: the script must lose about ${Math.ceil(seconds - Math.floor(hi))} s`, fa: `ویدیو ${fa(seconds)} ثانیه شد و بیش از ${fa(Math.floor(hi))} ثانیه است؛ متن راوی باید حدود ${fa(Math.ceil(seconds - Math.floor(hi)))} ثانیه کوتاه‌تر نوشته شود` }
+    : { detail: `${seconds.toFixed(1)} s, under the ${lo} s minimum for ${platform}`, fa: `ویدیو ${fa(seconds)} ثانیه شد و کمتر از ${fa(lo)} ثانیه است` };
+}
 
 const DOT = /[؀-ۿ]\s*[·|]|[·|]\s*[؀-ۿ]/;
 const LATIN = /[A-Za-z]{2,}/;
@@ -20,8 +71,8 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   const t = TEMPLATES[c.template];
   const secs = sb.total / sb.fps;
   // the length follows the content (reading time per beat, director.ts); the template's seconds are its usual length, not a limit
-  const [lo, hi] = LENGTH[c.platform ?? "reels"];
-  add("length", secs >= lo && secs <= hi, `${secs.toFixed(1)} s (${lo} to ${hi} for ${c.platform ?? "reels"}; ${t.id} usually ${t.seconds[0]}–${t.seconds[1]})`, "طول ویدیو از حد مجاز بیرون است");
+  const lp = lengthProblem(secs, c.platform ?? "reels");
+  add("length", !lp, `${lp ? lp.detail : `${secs.toFixed(1)} s`} (${t.id} usually ${t.seconds[0]}–${t.seconds[1]})`, lp?.fa ?? "طول ویدیو از حد مجاز بیرون است");
   // the text rules: no filler, clean Persian, no line that contradicts the map (textcheck.ts)
   const issues = textIssues(c);
   add("text", !issues.length, issues.length ? issues.map((x) => `beat ${x.beat} ${x.field}: ${x.detail}`).join("; ") : "no filler, clean spelling, every named place where its mark is", "متن ویدیو مشکل دارد (پرکننده، املا یا ناهمخوانی با نقشه)");
@@ -46,7 +97,8 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   const lastWord = sb.words.length ? sb.words[sb.words.length - 1].end : 0;
   // the last beat (the poll) may stay to be read after the narrator's last word (reading time, director.ts)
   const lastRead = c.beats.length ? readFrames(c.beats[c.beats.length - 1], sb.fps) / sb.fps : 0;
-  add("end", !sb.words.length || secs - lastWord <= sb.checks.end_after_last_word_s + 1.2 + lastRead, `${(secs - lastWord).toFixed(1)} s after the last word`, "پایان ویدیو بعد از آخرین کلمه طولانی است");
+  // a Reel held to its 30 s minimum (director.ts) keeps its question on screen after the last word: that is not an empty end
+  add("end", !sb.words.length || secs - lastWord <= sb.checks.end_after_last_word_s + 1.2 + lastRead || secs <= LENGTH.reels[0] + 0.05, `${(secs - lastWord).toFixed(1)} s after the last word`, "پایان ویدیو بعد از آخرین کلمه طولانی است");
   const meaningless = sb.shots.filter((s) => !s.meaning || !s.picture.asset);
   add("meaning", !meaningless.length, meaningless.length ? `shots without a meaning: ${meaningless.map((s) => `#${s.n}`).join(", ")}` : "every shot has a picture and a reason", "نمایی بی‌معنی یا بی‌تصویر است");
   // two effects a second at most
@@ -60,6 +112,27 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   const unsourced = c.beats.filter((b) => (b.kind === "road" && !b.road.source) || (b.kind === "number" && !b.source) || (b.kind === "demand" && !b.source) || (b.kind === "chart" && !b.chart.source) || (b.kind === "map" && b.marks.some((m) => m.kind === "callout" || m.kind === "pins") && !b.source));
   add("sources", !unsourced.length, unsourced.length ? `beats without a source: ${unsourced.map((b) => b.cue).join(", ")}` : "every figure, road and mark has its source", "یک عدد، راه یا نشانه منبع ندارد");
   // the map rules: contested ground hatched, colours by actor or by road, never both
+  // the desk's objects act on their words (acts.ts): ±0.3 s, a sound each, never still for 1.5 s
+  const acts = actsOf(c, sb);
+  const ap = actProblems(c, sb, acts);
+  add("acts", !ap.length, ap.length ? ap.join("; ") : `${acts.length} acts, each on its word (±0.3 s) with its sound`, "آبجکتی روی کلمهٔ راوی حرکت نمی‌کند یا بی‌صداست یا بیش از ۱٫۵ ثانیه ثابت است");
+  // upgrade-1204 (audit 4 Dec: «راه پ» shipped once): the caption is the script. Every narrated beat's caption words, as
+  // drawn (harakat dropped), are the beat's own say-text words in the same order; a line with digits is said in words
+  // by the site (speakable) and is compared only when the say-text has none
+  const capOff = c.beats
+    .map((b) => {
+      const said = sb.words.filter((w) => w.cue === b.cue).map((w) => scriptTokens(w.text).join(" ")).filter(Boolean).join(" ");
+      if (!said || !b.say || /[0-9۰-۹]/.test(b.say)) return null;
+      const want = scriptTokens(b.say).join(" ");
+      return said === want ? null : `${b.cue}: «${said}» ≠ «${want}»`;
+    })
+    .filter(Boolean);
+  add("captions", !capOff.length, capOff.length ? capOff.join("; ") : "every caption word is the script's word", "زیرنویس با متن راوی یکی نیست");
+  // upgrade-1204: an AI plate is labelled (the chip is drawn on its frames) and never carries the map, a count or a figure
+  const plates = c.beats.filter((b) => b.plate);
+  const plateBad = plates.filter((b) => !b.plate!.src || !b.plate!.shows || b.kind === "chart" || b.kind === "gauge");
+  add("plates", !plateBad.length, plates.length ? `${plates.length} AI plate(s), each with the AI chip; ${plateBad.length} misplaced` : "no AI plate", "ویدیوی هوش مصنوعی جای درستی ندارد");
+  add("stage", true, isGeographic(c) ? "map: the topic is a place" : "desk: the topic is not a place, no map", "صحنه");
   if (c.convention === "actors") {
     const roadColours = c.beats.some((b) => b.kind === "road" && ["#ff5a4e", "#3da5ff", "#2ed3a0"].includes(b.road.color));
     add("convention", !roadColours, "colours belong to the actors", "رنگ راه‌ها و رنگ بازیگرها با هم آمده است");

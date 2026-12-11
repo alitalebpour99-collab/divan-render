@@ -69,7 +69,9 @@ if (stills) {
       console.log("frame", renderedFrames, "of", composition.durationInFrames, "after", Math.round((Date.now() - t0) / 1000), "s");
     }
   };
-  await renderMedia({ composition, serveUrl, codec: "h264", crf: 19, audioBitrate: "160k", inputProps, outputLocation, concurrency: Number(process.env.RENDER_CONCURRENCY ?? 3), timeoutInMilliseconds, onProgress, browserExecutable });
+  await renderMedia({ composition, serveUrl, codec: "h264", crf: 19, audioBitrate: "160k", inputProps, outputLocation, concurrency: Number(process.env.RENDER_CONCURRENCY ?? 3), timeoutInMilliseconds, onProgress, browserExecutable,
+    // upgrade-1204: AI plates (OffthreadVideo) fill the compositor's frame cache; three 1080p clips were killed at the 4 GB cap
+    offthreadVideoCacheSizeInBytes: Number(process.env.RENDER_VIDEO_CACHE_MB ?? 192) * 1024 * 1024, offthreadVideoThreads: 1 });
   dropVoice(path.join(serveUrl, "public"), name);
   console.log(finish(outputLocation, seconds));
   // the gate of the set style: the plan the film was drawn from, the file, the tile's words (a sample reports and goes on with DIVAN_GATE=warn)

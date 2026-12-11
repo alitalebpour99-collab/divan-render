@@ -4,7 +4,7 @@
 // while the map breathes behind. A picture changes every 1 to 2 seconds, on a word. The last frames bring the first
 // picture back, so the Reel loops. Every word comes from the content (types.ts); nothing is typed here.
 import React from "react";
-import { AbsoluteFill, Audio, Easing, Sequence, interpolate, staticFile, useCurrentFrame } from "remotion";
+import { AbsoluteFill, Audio, Easing, OffthreadVideo, Sequence, interpolate, staticFile, useCurrentFrame } from "remotion";
 import { geoContains, geoDistance, geoInterpolate } from "d3-geo";
 import { measureLabelBox, placeCallouts } from "../map-engine/layers";
 import { carry, textWidth } from "../map-engine/labels";
@@ -14,6 +14,8 @@ import { densify, useView, ContextNames, pickNames, placeLabel, NAMES_FA, PLACES
 import { VAZIR } from "../map-engine/fonts";
 import { LOOP, mainObject, shareWidth, arriveOf, TRAVEL } from "./director";
 import { RoadObject } from "./objects";
+import { actsAt, actsOf, beatProp, isGeographic, type Act, type PropId } from "./acts";
+import { DeskProp, DeskStage, Seal } from "./desk";
 import { MapObject, ObjectDefs, objectBox, objectPoint, columnOf, sailAt, COLUMN_MAX, wetK, artScale, FLOATING, clearOfPanels, shipPose, type Pose } from "../map-engine/objects";
 import { kmAlong, kmPerFrame, pointAt, wayOf } from "../map-engine/ships";
 import { landOn, landAt, boxOnWater } from "../map-engine/water";
@@ -37,7 +39,8 @@ const STAGE = { x: 0, y: 0, w: 1080, h: 1920 };
 /** where labels on the map may go: under the header, above the source line and the caption */
 const SAFE = { x: L, y: 560, w: COLW, h: 840 };
 /** the one source line of a shot: one short line, always in the same place (round 2: «one source line») */
-const SOURCE_TOP = 1414;
+// upgrade-1204: the source line sits over the 60 px caption (caption zone 1446–1530, inside the 380 px bottom rail)
+const SOURCE_TOP = 1380;
 
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const ease = Easing.bezier(0.2, 0.8, 0.2, 1);
@@ -52,13 +55,21 @@ const Sfx: React.FC<{ at: number; name: string; volume?: number }> = ({ at, name
   </Sequence>
 );
 
+/** upgrade-1204: inside a map beat, every other shot glides this much wider (closer cut ships of a counted column and put words on discs) and leans the table this many degrees. */
+export const BEAT_PUSH = 1.12;
+export const BEAT_TILT = 10;
+/** upgrade-1204: a beat with a place of its own cuts in on it at this share of its span on every other shot */
+export const BEAT_CLOSE = 0.5;
+/** upgrade-1204: how much closer each later shot of a map beat dives on its place */
+export const BEAT_STEP = 0.17;
 /** The camera's keys from the shots: a dive takes 1.5 s, a push the whole shot; the last frames fly back to the first look. */
-function cameraKeys(sb: Storyboard): Key[] {
+function cameraKeys(sb: Storyboard, c?: ReelContent): Key[] {
   const keys: Key[] = [];
   let prev: Look | null = null;
   for (const s of sb.shots) {
-    const look = s.motion.look;
-    if (!look) continue;
+    const look0 = s.motion.look;
+    if (!look0) continue;
+    const look = look0;
     const a = Math.round(s.start * sb.fps);
     const len = Math.round(s.dur * sb.fps);
     if (!prev) {
@@ -69,12 +80,38 @@ function cameraKeys(sb: Storyboard): Key[] {
     } else {
       // pass 4: into a new beat the camera whips (its header and marks land as it arrives); inside a beat it glides
       const into = sb.shots.find((z) => z.beat === s.beat) === s && s.beat > 0;
+      // upgrade-1204 (audit B: map beats held 4–7 s; static-check measured 34.9 of 43 s in holds): inside a beat every
+      // other shot glides out by BEAT_PUSH and leans the table by BEAT_TILT over the whole shot, the next glides back, so the
+      // picture keeps changing (≥ the 2 s hold gate) while the beat's look, discs and legend stay where they were placed
+      const inBeat = sb.shots.filter((z) => z.beat === s.beat && z.n < s.n).length;
+      // a beat with a counted column sailing keeps its look: the column is its motion, and a wider or leaning frame thins it
+      const column = (c?.beats[s.beat] as { marks?: Mark[] } | undefined)?.marks?.some((m) => m.kind === "object" && m.move === "sail" && (m.count ?? 1) > 1) ?? false;
+      const breathe = !into && inBeat >= 1 && s.motion.follow === undefined && !column;
+      // u3 measured the wide breath as still held (navy sea dominates a 36×64 frame): a beat with a place of its own (its
+      // first numbered disc or pin) cuts in on that place at BEAT_CLOSE of its span instead, then glides back out
+      const marks = (c?.beats[s.beat] as { marks?: Mark[] } | undefined)?.marks ?? [];
+      // the beat's places (its numbered discs, else its pins): the cut-in centres on them and stays wide enough that every
+      // disc keeps clear of the header and the legend (mapcheck marker-under-text failed when a second disc slid under them)
+      const markers = marks.flatMap((m) => (m.kind === "marker" ? [[m.lon, m.lat] as [number, number]] : []));
+      const discs = markers.length ? markers : marks.flatMap((m) => (m.kind === "pins" ? m.points.map((q) => [q.lon, q.lat] as [number, number]) : []));
+      const cx = discs.length ? discs.reduce((t, q) => t + q[0], 0) / discs.length : 0;
+      const cy = discs.length ? discs.reduce((t, q) => t + q[1], 0) / discs.length : 0;
+      const spread = discs.reduce((t, q) => Math.max(t, Math.abs(q[0] - cx), Math.abs(q[1] - cy) * 1.8), 0);
+      const close = discs.length ? Math.min(1, Math.max(BEAT_CLOSE, (spread * 3.2) / look0.span)) : 1;
+      // u4 measured an in-and-out breath as still held (frames 2 s apart met in the same phase): the beat now dives on its
+      // place shot by shot, one way only (BEAT_STEP closer a shot, down to its closest), so no two frames 2 s apart match;
+      // a beat with no place of its own leans and widens on every other shot instead
+      const k = Math.max(close, 1 - BEAT_STEP * inBeat);
+      const toward = Math.min(0.85, 0.3 * inBeat);
+      const look = !breathe ? look0 : close < 0.9 ? { ...look0, lon: look0.lon + (cx - look0.lon) * toward, lat: look0.lat + (cy - look0.lat) * toward, span: look0.span * k } : inBeat % 2 ? { ...look0, span: look0.span * BEAT_PUSH, tilt: Math.min(30, (look0.tilt ?? 0) + BEAT_TILT) } : look0;
       // pass 5: along a followed line the camera glides the whole shot, with the line as it draws
-      const travel = s.motion.follow !== undefined && !into ? len : s.motion.camera === "dive" ? Math.min(len, into ? TRAVEL.dive : 40) : Math.min(len, into ? TRAVEL.pan : 22);
+      const travel = s.motion.follow !== undefined && !into ? len : !into && inBeat > 0 ? len : s.motion.camera === "dive" ? Math.min(len, into ? TRAVEL.dive : 40) : Math.min(len, into ? TRAVEL.pan : 22);
       if (keys[keys.length - 1].at < a) keys.push({ at: a, ...prev });
       keys.push({ at: a + travel, ...look, ease: "inOut" });
       // after the move the camera keeps creeping the same way (a tenth further), so the frame is never still
       if (travel < len) keys.push({ at: a + len, ...look, span: look.span * 0.94, ease: "linear" });
+      prev = look;
+      continue;
     }
     prev = look;
   }
@@ -176,7 +213,7 @@ export function shipClocks(c: ReelContent, sb: Storyboard): Map<string, { s0: nu
  * nearest the writer's point among the best. Measured on the Reel's own camera, every sixth frame.
  */
 function openWater(c: ReelContent, sb: Storyboard, key: string, way: ReturnType<typeof wayOf>, s0: number, at: number, v: number): number {
-  const keys = cameraKeys(sb);
+  const keys = cameraKeys(sb, c);
   const frames: { f: number; view: ReturnType<typeof makeView>; n: number; gap: number; zoom: number; panels: { x: number; y: number; w: number; h: number }[]; discs: [number, number][] }[] = [];
   const beats = new Set<number>();
   for (const s of sb.shots) {
@@ -929,7 +966,7 @@ const Source: React.FC<{ text?: string; k: number; top?: number }> = ({ text, k,
   ) : null;
 
 /** A big figure: it counts up to its value under the pen's amber, then what it means, then its source. */
-const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number; view: number }> = ({ b, local, view }) => {
+const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number; view: number; withProp?: boolean; /** upgrade-1204: over an AI plate the figure stands in the title zone (230–560), clear of the plate's object */ onPlate?: boolean }> = ({ b, local, view, withProp = false, onPlate = false }) => {
   const m = /([0-9۰-۹][0-9۰-۹٬,]*(?:[٫.][0-9۰-۹]+)?)/.exec(b.big);
   const latin = m ? m[1].replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))).replace(/[٬,]/g, "").replace("٫", ".") : null;
   const value = latin ? Number(latin) : NaN;
@@ -938,10 +975,10 @@ const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number;
   const shown = m && Number.isFinite(value) ? b.big.replace(m[1], faNum(value * k, decimals)) : b.big;
   return (
     <AbsoluteFill>
-      <div style={{ position: "absolute", top: 700, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR, textAlign: "right" }}>
-        <div style={{ fontWeight: 800, fontSize: 190, color: ROOM.amber, lineHeight: 1, textShadow: "0 0 60px rgba(255,176,32,0.35)" }}>{shown}</div>
-        <div style={{ fontWeight: 700, fontSize: 52, color: ROOM.paper, marginTop: 18, opacity: view >= 1 ? 1 : 0.0, transform: `translateY(${view >= 1 ? 0 : 20}px)` }}>{b.unit}</div>
-        <div style={{ fontWeight: 600, fontSize: 48, color: ROOM.paper, marginTop: 26, lineHeight: 1.45, opacity: view >= 1 ? 1 : 0 }}>{b.text}</div>
+      <div style={{ position: "absolute", top: onPlate ? 318 : withProp ? 1010 : 700, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR, textAlign: "right" }}>
+        <div style={{ fontWeight: 800, fontSize: onPlate ? 128 : withProp ? 150 : 190, color: ROOM.amber, lineHeight: 1, whiteSpace: "nowrap", textShadow: "0 0 60px rgba(255,176,32,0.35)" }}>{shown}</div>
+        <div style={{ fontWeight: 700, fontSize: 52, color: ROOM.paper, marginTop: withProp ? 10 : 18, opacity: view >= 1 ? 1 : 0.0, transform: `translateY(${view >= 1 ? 0 : 20}px)` }}>{b.unit}</div>
+        {withProp || onPlate ? null : <div style={{ fontWeight: 600, fontSize: 48, color: ROOM.paper, marginTop: 26, lineHeight: 1.45, opacity: view >= 1 ? 1 : 0 }}>{b.text}</div>}
       </div>
       <Source text={b.source} k={view >= 2 ? 1 : 0} />
     </AbsoluteFill>
@@ -949,7 +986,7 @@ const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number;
 };
 
 /** A road in three views (bible §2): its object in its colour with its letter and title, then its cost, then its source. */
-const RoadPic: React.FC<{ b: Extract<Beat, { kind: "road" }>; local: number; view: number; f: number; aiLabel?: string; onMap?: boolean }> = ({ b, local, view, f, aiLabel, onMap }) => {
+const RoadPic: React.FC<{ b: Extract<Beat, { kind: "road" }>; local: number; view: number; f: number; aiLabel?: string; onMap?: boolean; /** owner, 3 Dec 2026: the big object of the desk (acts.ts) stands where the small one stood */ bigProp?: boolean }> = ({ b, local, view, f, aiLabel, onMap, bigProp = false }) => {
   const r = b.road;
   const k = rise(local, 0, 12);
   const side = view >= 1;
@@ -969,18 +1006,20 @@ const RoadPic: React.FC<{ b: Extract<Beat, { kind: "road" }>; local: number; vie
   // on the map the object is smaller and up at the side, so the road it draws stays in sight
   return (
     <AbsoluteFill>
-      <div style={{ position: "absolute", left: onMap ? 640 : side ? 440 : 280, top: onMap ? 470 : side ? 560 : 640, transform: `scale(${(onMap ? 0.48 : side ? 0.72 : 1) * (0.7 + 0.3 * k)})`, transformOrigin: "50% 50%", opacity: k, filter: `drop-shadow(0 0 40px ${r.color}55)` }}>
-        <RoadObject id={r.object} color={r.color} f={f} />
-      </div>
-      {side ? <div style={{ position: "absolute", top: 985, left: 0, width: 1080, height: 400, background: "linear-gradient(180deg, rgba(26,35,48,0) 0%, rgba(26,35,48,0.92) 18%, rgba(26,35,48,0.92) 100%)" }} /> : null}
-      <div style={{ position: "absolute", top: side ? 1010 : 1130, left: L, width: COLW, direction: "rtl", display: "flex", alignItems: "center", gap: 22 }}>
-        <div style={{ width: 104, height: 104, borderRadius: 28, background: r.color, color: ROOM.bg, fontFamily: VAZIR, fontWeight: 800, fontSize: 54, display: "flex", alignItems: "center", justifyContent: "center", flex: "none", boxShadow: `0 0 50px ${r.color}88` }}>{r.key}</div>
-        <div style={{ fontFamily: VAZIR, fontWeight: 800, fontSize: 64, color: ROOM.paper, lineHeight: 1.2 }}>{r.title}</div>
+      {bigProp ? null : (
+        <div style={{ position: "absolute", left: onMap ? 640 : side ? 440 : 280, top: onMap ? 470 : side ? 560 : 640, transform: `scale(${(onMap ? 0.48 : side ? 0.72 : 1) * (0.7 + 0.3 * k)})`, transformOrigin: "50% 50%", opacity: k, filter: `drop-shadow(0 0 40px ${r.color}55)` }}>
+          <RoadObject id={r.object} color={r.color} f={f} />
+        </div>
+      )}
+      {side && !bigProp ? <div style={{ position: "absolute", top: 985, left: 0, width: 1080, height: 400, background: "linear-gradient(180deg, rgba(26,35,48,0) 0%, rgba(26,35,48,0.92) 18%, rgba(26,35,48,0.92) 100%)" }} /> : null}
+      <div style={{ position: "absolute", top: bigProp ? 1020 : side ? 1010 : 1130, left: L, width: COLW, direction: "rtl", display: "flex", alignItems: "center", gap: 24, opacity: bigProp ? k : 1 }}>
+        <div style={{ width: bigProp ? 120 : 104, height: bigProp ? 120 : 104, borderRadius: 30, background: r.color, color: ROOM.bg, fontFamily: VAZIR, fontWeight: 800, fontSize: bigProp ? 64 : 54, display: "flex", alignItems: "center", justifyContent: "center", flex: "none", boxShadow: `0 0 50px ${r.color}88` }}>{r.key}</div>
+        <div style={{ fontFamily: VAZIR, fontWeight: 800, fontSize: bigProp ? 70 : 64, color: ROOM.paper, lineHeight: 1.2 }}>{r.title}</div>
       </div>
       {side ? (
-        <div style={{ position: "absolute", top: 1150, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR }}>
+        <div style={{ position: "absolute", top: bigProp ? 1165 : 1150, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR }}>
           <div style={{ fontWeight: 700, fontSize: 38, color: r.color }}>{aiLabel ?? "پیامد احتمالی، تحلیل دیوان"}</div>
-          <div style={{ fontWeight: 800, fontSize: 60, color: ROOM.paper, lineHeight: 1.35, marginTop: 6 }}>{r.cost}</div>
+          <div style={{ fontWeight: 800, fontSize: bigProp ? 56 : 60, color: ROOM.paper, lineHeight: 1.3, marginTop: 6 }}>{r.cost}</div>
         </div>
       ) : null}
       <Source text={r.source} k={view >= 2 ? 1 : 0} top={1390} />
@@ -1032,7 +1071,7 @@ const FlagsPic: React.FC<{ b: Extract<Beat, { kind: "flags" }>; local: number }>
  * estimate puts it (near the table: most of the way; far: little of it). The bar in the lower third reads the same,
  * its pins moving with the riders, calm on the right, the far end on the left.
  */
-const GaugePic: React.FC<{ b: Extract<Beat, { kind: "gauge" }>; local: number; f: number; look: Look; lines: Record<string, [number, number][]> }> = ({ b, local, f, look, lines }) => {
+const GaugePic: React.FC<{ b: Extract<Beat, { kind: "gauge" }>; local: number; f: number; look: Look; lines: Record<string, [number, number][]>; desk?: boolean }> = ({ b, local, f, look, lines, desk = false }) => {
   const x0 = L + 30;
   const x1 = R - 30;
   const at = (r: number) => x1 - r * (x1 - x0);
@@ -1041,7 +1080,16 @@ const GaugePic: React.FC<{ b: Extract<Beat, { kind: "gauge" }>; local: number; f
   return (
     <AbsoluteFill>
       <div style={{ position: "absolute", top: 330, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR, fontWeight: 800, fontSize: 72, color: ROOM.paper, textShadow: "0 4px 24px rgba(0,0,0,0.7)" }}>{b.label}</div>
-      <svg width={1080} height={1920} style={{ position: "absolute", inset: 0 }}>
+      {desk ? (
+        // the desk: the dial carries one needle a road (desk.tsx Gauge); under it the two ends of the scale, in words.
+        // The dial runs ۰ (blue, left) to ۱۰ (red, right): the low end's word stands on the left (review of #36: the
+        // RTL row of the bar put «کم» under ۱۰ and «زیاد» under ۰)
+        <div style={{ position: "absolute", top: 1250, left: L, width: COLW, direction: "ltr", display: "flex", justifyContent: "space-between", fontFamily: VAZIR, fontWeight: 800, fontSize: 44 }}>
+          <span style={{ color: "#3da5ff" }}>{b.ends[0]}</span>
+          <span style={{ color: ROOM.hit }}>{b.ends[1]}</span>
+        </div>
+      ) : null}
+      {desk ? null : <svg width={1080} height={1920} style={{ position: "absolute", inset: 0 }}>
         <defs>
           <linearGradient id="sb-risk" x1="1" x2="0">
             <stop offset="0%" stopColor="#3da5ff" />
@@ -1089,7 +1137,7 @@ const GaugePic: React.FC<{ b: Extract<Beat, { kind: "gauge" }>; local: number; f
             </g>
           );
         })}
-      </svg>
+      </svg>}
     </AbsoluteFill>
   );
 };
@@ -1188,6 +1236,27 @@ const Header: React.FC<{ s: Shot; local: number; big: boolean; color: string; ar
   );
 };
 
+/** Letters (spaces included) one caption line holds at 60 px inside the 820 px column. */
+export const CAPTION_CHARS = 22;
+/** A line's words cut into caption chunks [start, end): at most 3 words and CAPTION_CHARS letters, no one-word tail. */
+export function captionChunks(words: string[]): [number, number][] {
+  const out: [number, number][] = [];
+  let a = 0;
+  while (a < words.length) {
+    let b = a + 1;
+    while (b < words.length && b - a < 3 && words.slice(a, b + 1).join(" ").length <= CAPTION_CHARS) b++;
+    out.push([a, b]);
+    a = b;
+  }
+  // a lone last word joins the chunk before when the two still fit
+  if (out.length > 1) {
+    const [x, y] = out[out.length - 1];
+    const [u] = out[out.length - 2];
+    if (y - x === 1 && words.slice(u, y).join(" ").length <= CAPTION_CHARS + 4) out.splice(out.length - 2, 2, [u, y]);
+  }
+  return out;
+}
+
 /** The narrator's words, a few at a time, the one being said in amber (muted autoplay still reads the Reel). */
 const Caption: React.FC<{ sb: Storyboard; f: number }> = ({ sb, f }) => {
   const t = f / sb.fps;
@@ -1196,11 +1265,14 @@ const Caption: React.FC<{ sb: Storyboard; f: number }> = ({ sb, f }) => {
   if (i < 0) return null;
   const cue = sb.words[i].cue;
   const same = sb.words.map((w, j) => ({ ...w, j })).filter((w) => w.cue === cue);
+  // upgrade-1204: one line always (60 px, type scale caption 58): chunks of at most 3 words and CAPTION_CHARS letters,
+  // cut the same way on every frame of the line, never a lone last word when it can join the chunk before
+  const chunks = captionChunks(same.map((w) => w.text));
   const pos = same.findIndex((w) => w.j === i);
-  const start = Math.max(0, pos - (pos % 3));
-  const chunk = same.slice(start, start + 3);
+  const ci = chunks.findIndex(([a, b]) => pos >= a && pos < b);
+  const chunk = same.slice(chunks[ci][0], chunks[ci][1]);
   return (
-    <div style={{ position: "absolute", top: 1490, left: L, width: COLW, direction: "rtl", textAlign: "center", fontFamily: VAZIR, fontWeight: 700, fontSize: 46 }}>
+    <div style={{ position: "absolute", top: 1446, left: L, width: COLW, direction: "rtl", textAlign: "center", fontFamily: VAZIR, fontWeight: 700, fontSize: 60, lineHeight: 1.3 }}>
       <span style={{ background: "rgba(13,19,34,0.78)", borderRadius: 16, padding: "6px 18px", boxDecorationBreak: "clone" }}>
         {chunk.map((w) => (
           <span key={w.j} style={{ color: w.j === i ? ROOM.amber : ROOM.paper }}>
@@ -1284,7 +1356,7 @@ export function lookOfFrame(keys: Key[], f: number, total: number): Look {
  * Reel through this and asserts that no two meet, nor any meets the header or the source line).
  */
 function frameWordsRaw(p: ReelContent, sb: Storyboard, f: number, prefer: string[]) {
-  const keys = cameraKeys(sb);
+  const keys = cameraKeys(sb, p);
   const look = lookOfFrame(keys, f, sb.total);
   const inLoop = f >= sb.total - LOOP;
   const idx = Math.max(0, sb.shots.findIndex((s) => f >= Math.round(s.start * sb.fps) && f < Math.round((s.start + s.dur) * sb.fps)));
@@ -1467,7 +1539,7 @@ export const Reel: React.FC<Props> = (p) => {
   const arrive0 = first ? arriveOf(sb.shots, first, fps) : 0;
   // pass 4: the disc this shot turns to (director.ts), with frames since the shot began
   const focusOn = !inLoop && shot.motion.focus ? { n: shot.motion.focus, t: local } : undefined;
-  const keys = React.useMemo(() => cameraKeys(sb), [sb]);
+  const keys = React.useMemo(() => cameraKeys(sb, p), [sb, p]);
   const look = lookOfFrame(keys, f, total);
   const overMap = shot.picture.layer !== "map" && !inLoop;
   // a road drawn on the map keeps the map lit: the road is on it. Round 2: no picture puts the map out any more; a chart
@@ -1511,31 +1583,68 @@ export const Reel: React.FC<Props> = (p) => {
   const demandColor = beat.kind === "demand" ? (p.beats.find((b) => b.kind === "map" || b.kind === "hook") ? colorOfA3(p, beat.a3) : ROOM.amber) : ROOM.amber;
   const lookFlags = true;
   const roadsShown = p.beats.filter((b) => b.kind === "road").map((b) => (b as Extract<Beat, { kind: "road" }>).road);
+  // owner, 3 Dec 2026: the map only when the topic is a place; otherwise the desk, and its big objects act on the words
+  const desk = React.useMemo(() => !isGeographic(p), [p]);
+  const acts = React.useMemo(() => actsOf(p, sb), [p, sb]);
+  // upgrade-1204: a beat on an AI plate shows the plate's own objects, never a code prop on top of them
+  const propId = inLoop ? (desk && !p.beats[0].plate ? beatProp(p, p.beats[0], desk) : null) : beat.plate ? null : beatProp(p, beat, desk);
+  // the loop ends where frame 0 begins: the hook's object drops in again on the hook's own clock, one frame before frame 0
+  // review of #36 (4 Dec 2026): in the loop tail the hook's object lands LOOP_LAND frames early, so the last frames show
+  // it standing as on frame 0 (it used to be mid-air, now hidden above its window, over an empty box for ~1 s)
+  const propActs = inLoop ? propListOf(acts, 0, f - sb.total + LOOP_LAND) : propListOf(acts, shot.beat, f);
+  // upgrade-1204: the AI plates and whether one is on screen now (the AI chip goes with it, the map's legend waits)
+  const runs = React.useMemo(() => plateRuns(p, sb), [p, sb]);
+  const plateOn = runs.some((r) => f >= r.from && f < r.from + r.len);
+  const seal = !inLoop && beat.kind === "poll" ? acts.find((a) => a.beat === shot.beat && a.prop === "seal") : undefined;
   return (
     <AbsoluteFill style={{ background: `radial-gradient(120% 75% at 50% 42%, ${ROOM.bg2} 0%, ${ROOM.bg} 62%, ${ROOM.edge} 100%)` }}>
-      <MapStage look={look} frame={STAGE} theme={DIVAN} f={f} dim={dim} bleed>
-        <SeaDetail />
-        <MapMarks list={marks} f={f} span={look.span} scale={!inLoop && beat.kind === "map"} refLook={refLookOf(sb, shot.beat)} over={[...(!inLoop && beat.kind === "poll" ? [POLL_BOX] : []), ...(lb ? [lb] : [])]} focus={focusOn} track={reelTrack(p, sb)} />
-      </MapStage>
+      {/* on the desk, the lamp and lines run on the loop's clock: the last frame is the one before frame 0 */}
+      {desk ? (
+        <DeskStage f={inLoop ? f - sb.total : f} />
+      ) : (
+        <MapStage look={look} frame={STAGE} theme={DIVAN} f={f} dim={dim} bleed>
+          <SeaDetail />
+          <MapMarks list={marks} f={f} span={look.span} scale={!inLoop && beat.kind === "map"} refLook={refLookOf(sb, shot.beat)} over={[...(!inLoop && beat.kind === "poll" ? [POLL_BOX] : []), ...(lb ? [lb] : [])]} focus={focusOn} track={reelTrack(p, sb)} />
+        </MapStage>
+      )}
+      {/* upgrade-1204: the AI plates (Veo map-table objects) over the stage, full bleed; every word stays code, on top */}
+      {runs.map((r, i) => (
+        <Sequence key={`plate-${i}`} from={r.from} durationInFrames={r.len}>
+          <PlateLayer run={r} fps={fps} />
+        </Sequence>
+      ))}
       {/* the scrims: the map runs under the header and the caption, darkened there so their words read */}
       <div style={{ position: "absolute", left: 0, top: 0, width: 1080, height: 640, background: "linear-gradient(180deg, rgba(22,32,50,0.94) 0%, rgba(22,32,50,0.72) 55%, rgba(22,32,50,0) 100%)" }} />
       <div style={{ position: "absolute", left: 0, top: 1330, width: 1080, height: 590, background: "linear-gradient(0deg, rgba(22,32,50,0.95) 0%, rgba(22,32,50,0.75) 60%, rgba(22,32,50,0) 100%)" }} />
-      {lb ? <LegendPanel items={legendItems} tOf={discT} hitOf={discHit} focus={focusOn} /> : null}
-      {flash > 0 ? <div style={{ position: "absolute", inset: 0, boxShadow: `inset 0 0 ${160 + 120 * flash}px rgba(255,77,64,${0.55 * flash})` }} /> : null}
+      {plateOn ? <AiChip k={1} /> : null}
+      {lb && !plateOn ? <LegendPanel items={legendItems} tOf={discT} hitOf={discHit} focus={focusOn} /> : null}
+      {flash > 0 && !plateOn ? <div style={{ position: "absolute", inset: 0, boxShadow: `inset 0 0 ${160 + 120 * flash}px rgba(255,77,64,${0.55 * flash})` }} /> : null}
       {!inLoop && beat.kind === "flags" ? <FlagsOnMap b={beat} local={beatLocal} look={look} f={f} /> : null}
       {/* the picture of this shot, over the dimmed map */}
       <div style={push}>
       {!inLoop && beat.kind === "chart" && !beat.chart.place ? <Chart chart={beat.chart} k={interpolate(beatLocal, [6, Math.max(20, sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + s.dur, 0) * fps * 0.72)], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) })} f={f} showSource={shot.view >= 1} /> : null}
-      {!inLoop && beat.kind === "number" ? <NumberPic b={beat} local={beatLocal} view={shot.view} /> : null}
-      {!inLoop && beat.kind === "road" ? <RoadPic b={beat} local={beatLocal} view={roadOnMap ? Math.max(1, shot.view) : shot.view} f={f} aiLabel={p.ai_label} onMap={roadOnMap} /> : null}
+      {propId && propId !== "seal" && (beat.kind !== "gauge" || inLoop) ? <PropSlot id={propId} kind={inLoop ? "hook" : beat.kind} acts={propActs} f={f} opacity={inLoop ? loopK : 1} /> : null}
+      {!inLoop && beat.kind === "number" ? <NumberPic b={beat} local={beatLocal} view={shot.view} withProp={Boolean(propId)} onPlate={Boolean(beat.plate)} /> : null}
+      {!inLoop && beat.kind === "road" ? <RoadPic b={beat} local={beatLocal} view={roadOnMap ? Math.max(1, shot.view) : shot.view} f={f} aiLabel={p.ai_label} onMap={roadOnMap} bigProp={Boolean(propId)} /> : null}
       {!inLoop && beat.kind === "flags" && !lookFlags ? <FlagsPic b={beat} local={beatLocal} /> : null}
       {!inLoop && beat.kind === "poll" ? <PollPic b={beat} local={beatLocal} view={shot.view} f={f} badge={p.badge} len={sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + Math.round(s.dur * fps), 0)} /> : null}
       {!inLoop && beat.kind === "demand" ? <DemandPic b={beat} local={beatLocal} view={shot.view} color={demandColor} /> : null}
       </div>
       {/* the pictures that stand on the map itself, outside the push (round 3) */}
-      {!inLoop && beat.kind === "gauge" ? <GaugePic b={beat} local={beatLocal} f={f} look={look} lines={roadLines(p)} /> : null}
+      {!inLoop && beat.kind === "gauge" ? <GaugePic b={beat} local={beatLocal} f={f} look={look} lines={desk ? {} : roadLines(p)} desk={desk} /> : null}
+      {!inLoop && beat.kind === "gauge" && propId === "gauge" ? (
+        <PropSlot id="gauge" kind="gauge" acts={propActs} f={f} needles={beat.roads.map((r, i) => ({ color: r.color, to: r.risk ?? 0.5, t: beatLocal - 8 - i * 22, key: r.key }))} />
+      ) : null}
+      {seal ? (
+        // the stamp comes down from the window's top edge, never through the poll's question (review of #36)
+        <div style={{ position: "absolute", left: 0, top: PROP_WINDOW_TOP.poll, width: 1080, height: PROP_WINDOW_BOTTOM - PROP_WINDOW_TOP.poll, overflow: "hidden" }}>
+          <div style={{ position: "absolute", left: 250 - 450, top: 800 - 450 - PROP_WINDOW_TOP.poll, width: 900, height: 900 }}>
+            <Seal t={f - seal.frame} size={300} />
+          </div>
+        </div>
+      ) : null}
       {!inLoop && beat.kind === "chart" && beat.chart.place ? <PriceTag chart={beat.chart} k={interpolate(beatLocal, [6, Math.max(20, sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + s.dur, 0) * fps * 0.6)], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) })} f={f} look={look} /> : null}
-      {!inLoop && beat.kind === "map" ? <Source text={shot.text.source ?? beat.source} k={rise(beatLocal, Math.max(10, arrive0), 10)} top={lb ? LEGEND_SOURCE_TOP : undefined} /> : null}
+      {!inLoop && beat.kind === "map" ? <Source text={shot.text.source ?? beat.source} k={rise(beatLocal, Math.max(10, arrive0), 10)} top={lb && !plateOn ? LEGEND_SOURCE_TOP : undefined} /> : null}
       {!inLoop ? <Header s={shot} local={local} big={shot.beat === 0} arrive={arrive} again={first !== shot && first?.text.header === shot.text.header} color={shot.picture.layer === "poll" ? ROOM.amber : shot.beat === 0 ? ROOM.paper : color} /> : null}
       {/* the loop: the first picture's words come back */}
       {inLoop ? (
@@ -1545,7 +1654,8 @@ export const Reel: React.FC<Props> = (p) => {
       ) : null}
       <Hud p={p} f={f} active={inLoop ? -1 : roadsShown.findIndex((r) => beat.kind === "road" && beat.road.key === r.key)} roads={roadsShown} after={!inLoop && (beat.kind === "poll" || beat.kind === "gauge")} ai={!inLoop && beat.kind === "road" ? p.ai_label : undefined} />
       {/* the poll writes its own options and the badge sits where the caption would: no caption there */}
-      {!inLoop && sb.voice.length > 0 && beat.kind !== "poll" && !lb && !marks.some((x) => x.own && x.t >= 0 && x.m.kind === "callout") ? <Caption sb={sb} f={f} /> : null}
+      {/* upgrade-1204 (u6: a legend beat on a plate showed neither its legend nor a caption for 9 s): over a plate the caption is back */}
+      {!inLoop && sb.voice.length > 0 && beat.kind !== "poll" && (plateOn || (!lb && !marks.some((x) => x.own && x.t >= 0 && x.m.kind === "callout"))) ? <Caption sb={sb} f={f} /> : null}
       {sb.voice.map((v, i) => (
         <Sequence key={i} from={v.from} durationInFrames={v.frames + 6} layout="none">
           <Audio src={staticFile(v.file)} />
@@ -1553,9 +1663,121 @@ export const Reel: React.FC<Props> = (p) => {
       ))}
       {p.music ? <Audio src={staticFile(p.music)} /> : null}
       {sb.shots.map((s) =>
-        s.sound.sfx ? <Sfx key={s.n} at={Math.round(s.start * fps)} name={s.sound.sfx} volume={s.sound.sfx === "hit" ? 0.5 : s.sound.sfx === "pop" ? 0.28 : 0.34} /> : null,
+        // a shot's own sound gives way to an object's act near it (the act's sound is the one that means something)
+        s.sound.sfx && !acts.some((a) => Math.abs(a.frame - Math.round(s.start * fps)) <= 10) ? <Sfx key={s.n} at={Math.round(s.start * fps)} name={s.sound.sfx} volume={s.sound.sfx === "hit" ? 0.5 : s.sound.sfx === "pop" ? 0.28 : 0.34} /> : null,
       )}
+      {acts.map((a, i) => (
+        <Sfx key={`act-${i}`} at={a.frame} name={a.sfx} volume={ACT_VOLUME[a.sfx]} />
+      ))}
     </AbsoluteFill>
+  );
+};
+
+/**
+ * upgrade-1204: where each AI plate plays (frames of the film): its beat's shots, and the hook's plate again in the loop
+ * tail, run so that the last frame of the film is the clip frame just before frame 0's (the loop lands on the first picture).
+ */
+export type PlateRun = { beat: number; from: number; len: number; clipAt: number; rate: number; src: string; loop: boolean; /** px the picture is raised (its hero clear of the source line and captions) */ shift?: number; /** under the poll the clip is the room, not the subject: darkened */ dim?: boolean };
+export function plateRuns(p: ReelContent, sb: Storyboard): PlateRun[] {
+  const out: PlateRun[] = [];
+  const fps = sb.fps;
+  p.beats.forEach((b, bi) => {
+    if (!b.plate) return;
+    const shots = sb.shots.filter((s) => s.beat === bi);
+    if (!shots.length) return;
+    const a = Math.round(shots[0].start * fps);
+    const last = shots[shots.length - 1];
+    const end = Math.min(Math.round((last.start + last.dur) * fps), sb.total - LOOP);
+    const rate = Math.min(1.25, Math.max(0.75, b.plate.rate ?? 1));
+    if (end > a) out.push({ beat: bi, from: a, len: end - a, clipAt: b.plate.from ?? 0, rate, src: b.plate.src, loop: false, shift: b.plate.shift ?? 0 });
+  });
+  const h = p.beats[0]?.plate;
+  // the poll with no plate of its own plays on over the hook's clip (the poll box covers its lower half): the close keeps
+  // moving and the loop tail that follows shows the same clip (audit: 3.5 s of poll over a still map)
+  const pi = p.beats.findIndex((b) => b.kind === "poll");
+  if (h && pi > 0 && !p.beats[pi].plate) {
+    const shots = sb.shots.filter((s) => s.beat === pi);
+    if (shots.length) {
+      const a = Math.round(shots[0].start * fps);
+      const end = sb.total - LOOP;
+      const rate = Math.min(1.25, Math.max(0.75, h.rate ?? 1));
+      const len = end - a;
+      const until = h.until ?? 8;
+      if (len > 0) out.push({ beat: pi, from: a, len, clipAt: Math.max(0, Math.min(until - 0.1 - (len * rate) / fps, (h.from ?? 0) + 2.5)), rate, src: h.src, loop: false, shift: h.shift ?? 0, dim: true });
+    }
+  }
+  if (h) {
+    const rate = Math.min(1.25, Math.max(0.75, h.rate ?? 1));
+    // the tail plays the LOOP frames that come before the hook's in-point, so its last frame meets frame 0
+    out.push({ beat: 0, from: sb.total - LOOP, len: LOOP, clipAt: Math.max(0, (h.from ?? 0) - (LOOP * rate) / fps), rate, src: h.src, loop: true, shift: h.shift ?? 0 });
+  }
+  return out;
+}
+
+/** The AI chip (ahura-video-qc G9): on every frame an AI plate is seen, 36 px, top left of the safe area, never over words. */
+export const AI_VIDEO_LABEL = "ویدیو: هوش مصنوعی";
+const AiChip: React.FC<{ k: number }> = ({ k }) => (
+  <div style={{ position: "absolute", top: 240, left: L, direction: "rtl", fontFamily: VAZIR, fontWeight: 700, fontSize: 36, color: ROOM.paper, background: "rgba(13,19,34,0.72)", border: `2px solid ${ROOM.mute}`, borderRadius: 999, padding: "2px 18px", opacity: k }}>
+    {AI_VIDEO_LABEL}
+  </div>
+);
+
+/** One AI plate, full bleed: the clip's clean range under a slow push (it never holds), graded to the night desk. */
+const PlateLayer: React.FC<{ run: PlateRun; fps: number }> = ({ run, fps }) => {
+  const f = useCurrentFrame();
+  // a slow push over the run (2–4 %/s of drift on top of the clip's own camera), so a still stretch of a clip still moves
+  const s = 1.02 + Math.min(0.08, (0.03 * f) / fps);
+  // the loop tail is pushed like frame 0 is (the push of the hook at its start), so the last frame matches the first
+  const scale = run.loop ? 1.02 + (0.03 * (f - run.len)) / fps : s;
+  const sh = run.shift ?? 0;
+  return (
+    <AbsoluteFill style={{ overflow: "hidden" }}>
+      <AbsoluteFill style={{ transform: `translateY(${sh}px) scale(${Math.max(1.0, scale) * (1 + (2 * Math.abs(sh)) / 1920)})`, transformOrigin: "50% 55%", filter: `saturate(0.9) contrast(1.04) brightness(${run.dim ? 0.62 : 0.96})` }}>
+        <OffthreadVideo src={staticFile(run.src)} startFrom={Math.round(run.clipAt * fps)} playbackRate={run.rate} muted style={{ width: 1080, height: 1920, objectFit: "cover" }} />
+      </AbsoluteFill>
+    </AbsoluteFill>
+  );
+};
+
+/** How loud each act's sound is under the narrator (the stamp and the landing are felt more than heard). */
+const ACT_VOLUME: Record<Act["sfx"], number> = { thunk: 0.42, riffle: 0.3, glug: 0.32, needle: 0.3, zip: 0.3, stamp: 0.5, tick: 0.18 };
+
+/** The acts of a beat up to frame f; the hook's object is already landing on frame 0 (the event from frame 0). */
+export function propListOf(acts: Act[], beat: number, f: number) {
+  const list = actsAt(acts, beat, f);
+  if (beat !== 0) return list;
+  const enter = acts.find((a) => a.beat === 0 && a.verb === "enter");
+  if (!enter || list.some((a) => a.verb === "enter")) return list.map((a) => (a.verb === "enter" ? { ...a, t: a.t + 14 } : a));
+  return [{ verb: "enter" as const, t: f - enter.frame + 14 }, ...list];
+}
+
+/** Where a beat's object stands and how big (1080×1920; the art zone 540–1360, text never over it). */
+const SLOT: Record<string, { top: number; width: number }> = {
+  hook: { top: 600, width: 820 },
+  map: { top: 600, width: 820 },
+  number: { top: 330, width: 560 },
+  road: { top: 380, width: 600 },
+  gauge: { top: 480, width: 800 },
+};
+/**
+ * The top of the window an object is drawn in, by beat (review of #36, 4 Dec 2026: the frame sheet of the voiced test
+ * Reel showed every object dropping in from 520 px above its place, through the header pills, the AI label and the
+ * hook's title, and a bill of the wallet flying over them). An object now enters from this edge, below its beat's words.
+ */
+/** How many frames before the loop's end the hook's object has landed again (its drop and squash take 18). */
+const LOOP_LAND = 24;
+export const PROP_WINDOW_TOP: Record<string, number> = { hook: 580, map: 580, number: 320, road: 330, gauge: 450, poll: 440 };
+/** The bottom of every object's window: the art zone ends where the caption begins. */
+export const PROP_WINDOW_BOTTOM = 1365;
+const PropSlot: React.FC<{ id: PropId; kind: string; acts: { verb: Act["verb"]; t: number }[]; f: number; opacity?: number; needles?: { color: string; to: number; t: number; key?: string }[] }> = ({ id, kind, acts, f, opacity = 1, needles }) => {
+  const s = SLOT[kind] ?? SLOT.hook;
+  const top = PROP_WINDOW_TOP[kind] ?? PROP_WINDOW_TOP.hook;
+  return (
+    <div style={{ position: "absolute", left: 0, top, width: 1080, height: PROP_WINDOW_BOTTOM - top, overflow: "hidden", opacity }}>
+      <div style={{ position: "absolute", left: 540 - s.width / 2, top: s.top - top, width: s.width }}>
+        <DeskProp id={id} acts={acts} f={f} width={s.width} needles={needles} />
+      </div>
+    </div>
   );
 };
 
@@ -1621,18 +1843,75 @@ const Hud: React.FC<{ p: ReelContent; f: number; active: number; roads: { key: s
   </div>
 );
 
-/** The tile on the profile grid: the room, the kicker, three or four big words, the roads' or actors' colours. */
-export const ReelCover: React.FC<{ kicker: string; big: string; colors?: string[] }> = (c) => (
-  <AbsoluteFill style={{ background: `radial-gradient(120% 75% at 50% 38%, ${ROOM.bg2} 0%, ${ROOM.bg} 62%, ${ROOM.edge} 100%)`, direction: "rtl", fontFamily: VAZIR, alignItems: "center", justifyContent: "center" }}>
-    <div style={{ width: 860, display: "flex", flexDirection: "column", gap: 40, alignItems: "flex-start" }}>
-      <div style={{ background: ROOM.amber, color: ROOM.bg, fontWeight: 800, fontSize: 56, padding: "10px 36px", borderRadius: 999 }}>{c.kicker}</div>
-      <div style={{ fontWeight: 800, fontSize: 132, color: ROOM.paper, lineHeight: 1.25 }}>{c.big}</div>
-      <div style={{ display: "flex", gap: 24 }}>
-        {(c.colors ?? ["#ff5a4e", "#3da5ff", "#2ed3a0"]).map((col, i) => (
-          <div key={i} style={{ width: 70, height: 70, borderRadius: 20, background: col }} />
+/**
+ * The cover of a Reel (owner, 3 Dec 2026: «برای هر ریل یک کاور طراحی‌شده: تیتر بزرگ پرسشی فارسی روی سرمه‌ای و طلایی»;
+ * never a video frame, never the black frame 0). Navy desk, a gold double frame with شمسه corners, the kicker pill,
+ * the question as large as it fits in at most four lines (its «؟» in amber), an amber reed-pen stroke under it, the
+ * Reel's own object, and Divan's seal as the mark. Everything to read sits inside the profile grid's 3:4 crop
+ * (y 240–1680), so the tile and the full cover say the same.
+ */
+export const ReelCover: React.FC<{ kicker: string; big: string; colors?: string[]; prop?: PropId | null; series?: string }> = (c) => {
+  const q = c.big.trim();
+  const words = q.split(/\s+/).filter(Boolean);
+  // the size that keeps the question within 4 lines of 900 px (Vazirmatn Black is about 0.5 em a letter)
+  const letters = Array.from(q.replace(/\s+/g, "")).length;
+  const size = Math.max(104, Math.min(168, Math.floor(Math.sqrt((900 * 4 * 1.0) / Math.max(1, letters + words.length) / 0.52) * 10.5)));
+  const ends = q.endsWith("؟") || q.endsWith("?");
+  const body = ends ? q.slice(0, -1) : q;
+  // where the question ends (a greedy wrap at about 0.52 em a letter), so the object stands under it, never over it:
+  // it fills the room between the stroke and the frame's foot (y 1690), at most 600 px wide
+  let lines = 1;
+  let run = 0;
+  for (const w of words) {
+    const wpx = Array.from(w).length * 0.52 * size;
+    if (run && run + 0.28 * size + wpx > 860) {
+      lines += 1;
+      run = wpx;
+    } else run += (run ? 0.28 * size : 0) + wpx;
+  }
+  const textEnd = 440 + lines * size * 1.22 + 60;
+  const propTop = Math.max(1040, textEnd + 30);
+  const propW = Math.max(360, Math.min(600, Math.round((1690 - propTop) * 1.05)));
+  const corner = (x: number, y: number, k: number) => (
+    <g transform={`translate(${x} ${y})`} key={`${x}-${y}`}>
+      <path d={Array.from({ length: 16 }, (_, i) => { const a = (i * Math.PI) / 8; const r = i % 2 ? 13 * k : 28 * k; return `${i ? "L" : "M"}${(r * Math.sin(a)).toFixed(1)} ${(-r * Math.cos(a)).toFixed(1)}`; }).join(" ") + "Z"} fill="#c9963a" stroke="#7a5719" strokeWidth={2} />
+      <circle r={6 * k} fill={ROOM.bg} />
+    </g>
+  );
+  return (
+    <AbsoluteFill style={{ background: "radial-gradient(110% 70% at 50% 40%, #22304a 0%, #151d2c 60%, #0d1424 100%)", direction: "rtl", fontFamily: VAZIR }}>
+      <svg width={1080} height={1920} style={{ position: "absolute", inset: 0 }}>
+        {Array.from({ length: 30 }, (_, i) => (
+          <line key={i} x1={0} x2={1080} y1={i * 66 + 20} y2={i * 66 + 20} stroke="rgba(242,177,52,0.06)" strokeWidth={2} />
         ))}
+        <rect x={40} y={200} width={1000} height={1520} rx={10} fill="none" stroke="#c9963a" strokeWidth={5} />
+        <rect x={58} y={218} width={964} height={1484} rx={6} fill="none" stroke="rgba(201,150,58,0.55)" strokeWidth={2} />
+        {[corner(40, 200, 1), corner(1040, 200, 1), corner(40, 1720, 1), corner(1040, 1720, 1)]}
+      </svg>
+      <div style={{ position: "absolute", top: 300, right: 110, display: "flex", alignItems: "center", gap: 20 }}>
+        <div style={{ background: ROOM.amber, color: ROOM.bg, fontWeight: 800, fontSize: 54, padding: "8px 34px", borderRadius: 999 }}>{c.kicker}</div>
+        {c.series ? <div style={{ color: ROOM.amber, fontWeight: 700, fontSize: 44 }}>{c.series}</div> : null}
       </div>
-      <div style={{ fontWeight: 700, fontSize: 44, color: ROOM.mute }}>دیوان</div>
-    </div>
-  </AbsoluteFill>
-);
+      <div style={{ position: "absolute", top: 440, right: 110, width: 860, fontWeight: 800, fontSize: size, lineHeight: 1.22, color: ROOM.paper, textShadow: "0 6px 30px rgba(0,0,0,0.55)" }}>
+        {body}
+        {ends ? <span style={{ color: ROOM.amber }}>؟</span> : null}
+        <svg width={520} height={40} style={{ display: "block", marginTop: 8 }} viewBox="0 0 520 40">
+          <path d="M515 22 C420 8, 300 34, 180 18 S40 14, 6 26" fill="none" stroke={ROOM.amber} strokeWidth={9} strokeLinecap="round" />
+        </svg>
+      </div>
+      {c.prop && c.prop !== "seal" ? (
+        <div style={{ position: "absolute", left: 70, top: propTop, width: propW, opacity: 0.98 }}>
+          <DeskProp id={c.prop} acts={[{ verb: "enter", t: 90 }, { verb: "rise", t: 90 }]} f={40} width={propW} needles={c.prop === "gauge" && c.colors?.length ? c.colors.map((col, i) => ({ color: col, to: [0.72, 0.38, 0.56][i % 3], t: 60, key: undefined })) : undefined} />
+        </div>
+      ) : null}
+      <div style={{ position: "absolute", right: 110, top: 1420, display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+        <div style={{ width: 240, height: 240, position: "relative" }}>
+          <div style={{ position: "absolute", left: -240, top: -240 }}>
+            <Seal t={40} size={240} />
+          </div>
+        </div>
+      </div>
+      <div style={{ position: "absolute", left: 0, top: 1760, width: 1080, textAlign: "center", color: ROOM.mute, fontWeight: 700, fontSize: 40, direction: "ltr" }}>@divan.ahura</div>
+    </AbsoluteFill>
+  );
+};

@@ -33,7 +33,8 @@ export function finish(file, seconds) {
 
 
 /** The loudness every Reel is made to: −14 LUFS integrated, the true peak at −1 dBTP or lower, measured on the encoded file. */
-export const TARGET = { lufs: -14, tolerance: 1, tp: -1 };
+// upgrade-1204: true peak at −1.5 dBTP (audit: −1.0/−1.4 sat at the limit). The −14 vs −16 LUFS choice waits on the owner.
+export const TARGET = { lufs: -14, tolerance: 1, tp: -1.5 };
 
 /** Integrated loudness and true peak of a file's sound, as ffmpeg's ebur128 measures them. */
 export function loudness(file) {
@@ -63,7 +64,7 @@ export function level(file) {
     const af = m && Number.isFinite(Number(m.input_i)) ? `loudnorm=I=${TARGET.lufs}:TP=${tp}:LRA=11:measured_I=${m.input_i}:measured_TP=${m.input_tp}:measured_LRA=${m.input_lra}:measured_thresh=${m.input_thresh}:offset=${m.target_offset}:linear=true` : `loudnorm=I=${TARGET.lufs}:TP=${tp}:LRA=11`;
     execFileSync("ffmpeg", ["-v", "error", "-y", "-i", file, "-c:v", "copy", "-af", af, "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-movflags", "+faststart", tmp], { stdio: "inherit" });
   };
-  pass(-1.5);
-  if (loudness(tmp).tp > TARGET.tp) pass(-2.6);
+  pass(-2);
+  if (loudness(tmp).tp > TARGET.tp) pass(-3);
   fs.renameSync(tmp, file);
 }

@@ -8,6 +8,8 @@ import { fromDecision } from "./storyboard/fromDecision";
 import { Reel, ReelCover, shipClocks } from "./storyboard/Reel";
 import { RoomStory, storyDuration } from "./storyboard/RoomStory";
 import type { ReelContent } from "./storyboard/types";
+import { coverQuestion } from "./storyboard/cover";
+import { propOfText, type PropId } from "./storyboard/acts";
 import type { DecisionProps } from "./decision/types";
 import type { VoiceLine } from "./storyboard/director";
 
@@ -34,8 +36,12 @@ const reelMeta = ({ props }: { props: In }) => {
   };
 };
 
-type CoverIn = { format?: string; kicker?: string; big?: string; title?: string; colors?: string[] };
-const Cover: React.FC<CoverIn> = (c) => <ReelCover kicker={c.kicker ?? "دیوان"} big={c.big ?? c.title ?? ""} colors={c.colors} />;
+type CoverIn = { format?: string; kicker?: string; big?: string; title?: string; colors?: string[]; question?: string; prop?: PropId; series?: string };
+// owner, 3 Dec 2026: every Reel has a designed cover, a big question on the navy and gold (coverQuestion picks it)
+const Cover: React.FC<CoverIn> = (c) => {
+  const q = coverQuestion(c);
+  return <ReelCover kicker={c.kicker ?? "دیوان"} big={q} colors={c.colors} prop={c.prop ?? propOfText(`${q} ${c.title ?? ""}`)} series={c.series && c.series !== "divan" ? c.series : undefined} />;
+};
 type StoryIn = { kicker: string; title: string; mark?: string; ai: boolean; handle: string };
 
 export const Root: React.FC = () => (

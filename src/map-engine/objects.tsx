@@ -950,7 +950,8 @@ export const artScale = (id: MapObjectId) => SCALE[id];
  * measured once on the beat's own map so neither slides when the camera zooms.
  */
 export function columnOf(o: ObjectSpec, base: number | undefined, span: number) {
-  const n = o.count && o.count > 1 && o.count <= COLUMN_MAX ? o.count : 1;
+  // upgrade-1204: only a sailing column is drawn ship by ship; a counted ship at an incident is one ship with its badge
+  const n = o.count && o.count > 1 && o.count <= COLUMN_MAX && o.move === "sail" ? o.count : 1;
   const k = SCALE[o.id] * (o.size ?? 1);
   const zoom = n > 1 ? COLUMN_SCALE / k : objectZoom(base ? Math.max(0.55, Math.min(1, base / span)) : 1, k, o.main);
   const baseSpan = base ?? span;
@@ -1114,7 +1115,7 @@ const ClockShip: React.FC<{ o: ObjectSpec; base?: number; panels?: PanelBox[]; v
           </g>
         );
       })}
-      {o.count && o.count > COLUMN_MAX ? <CountBadge o={o} zoom={zoom} /> : null}
+      {o.count && o.count > 1 && (o.count > COLUMN_MAX || o.move !== "sail") ? <CountBadge o={o} zoom={zoom} /> : null}
     </g>
   );
 };
@@ -1324,6 +1325,6 @@ export function objectPoint(o: ObjectSpec, t: number, life: number, base: number
     return { p: pts[0], sc: s2, box: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } };
   }
   // round 7: the count's badge is a word too: the box reaches up to it
-  const badge = o.count && o.count > COLUMN_MAX ? 40 + 120 * sc * 0.4 : 0;
+  const badge = o.count && o.count > 1 && (o.count > COLUMN_MAX || o.move !== "sail") ? 40 + 120 * sc * 0.4 : 0;
   return { p, sc, box: { x: p[0] - 135 * sc, y: p[1] - 120 * sc - badge, w: 270 * sc + (badge ? 30 : 0), h: 140 * sc + badge } };
 }

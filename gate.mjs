@@ -22,6 +22,7 @@
 //   loudness     −14 LUFS within 1 LU, true peak −1 dBTP or lower (measured)
 //   dark         near-black pixels 35 % or less (measured)
 //   cover        the tile shows three or four big words
+//   text-frame   no row of letters touches the outer 12 px of the frame for 0.5 s or more (measured, text-bounds-check.mjs)
 //
 // The plan is the composition's own (src/set/plans.ts, carried in its props),
 // so the gate checks exactly what was drawn. The plan's checks are pure and
@@ -32,6 +33,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { TARGET, loudness } from "./finish.mjs";
+import { checkVideoSync, describe as describeTextBounds } from "./text-bounds-check.mjs";
 // the set style (src/set/) was retired on 21 Nov 2026; its plan checks stay for an old queued plan, without the badge tick check
 const badgeCueCheck = () => ({ ok: true, detail: "the set style is retired" });
 
@@ -354,6 +356,43 @@ export function darkShare(file) {
   return dark / px.length;
 }
 
+/**
+ * upgrade-1204 (audit B, 4 Dec 2026: 28.5 of 37 s of the desk test in holds, though «still» passed): held pictures, the
+ * same measure as ahura-city/tools/static-check.mjs. The file at 10 fps, 36×64 grey; a frame whose mean difference from
+ * the frame HOLD.max seconds earlier is under HOLD.eps has held that long. A caption or a pin changing over a still
+ * picture still counts as held, on purpose. Returns the holds longer than max, [{from, to, seconds}].
+ */
+export const HOLD = { max: 2, eps: 0.02 };
+export function heldPictures(file, { max = HOLD.max, eps = HOLD.eps } = {}) {
+  const W = 36, H = 64, N = W * H, FPS = 10;
+  const r = spawnSync("ffmpeg", ["-hide_banner", "-loglevel", "error", "-threads", "2", "-i", file, "-an", "-vf", `fps=${FPS},scale=${W}:${H},format=gray`, "-f", "rawvideo", "-pix_fmt", "gray", "-"], { maxBuffer: 256 * 1024 * 1024 });
+  const buf = r.stdout ?? Buffer.alloc(0);
+  const n = Math.floor(buf.length / N);
+  const K = Math.max(1, Math.round(max * FPS));
+  const runs = [];
+  let a = null;
+  for (let i = K; i <= n; i++) {
+    let st = false;
+    if (i < n) {
+      let d = 0;
+      for (let j = 0; j < N; j++) d += Math.abs(buf[i * N + j] - buf[(i - K) * N + j]);
+      st = d / N / 255 < eps;
+    }
+    if (st && a === null) a = i;
+    if (!st && a !== null) {
+      runs.push([(a - K) / FPS, (i - 1) / FPS]);
+      a = null;
+    }
+  }
+  const merged = [];
+  for (const x of runs) {
+    const last = merged[merged.length - 1];
+    if (last && x[0] <= last[1]) last[1] = Math.max(last[1], x[1]);
+    else merged.push([...x]);
+  }
+  return merged.map(([x, y]) => ({ from: +x.toFixed(1), to: +y.toFixed(1), seconds: +(y - x).toFixed(1) })).filter((h) => h.seconds > max);
+}
+
 /** The checks measured on the finished file. */
 export function fileChecks(file) {
   const out = [];
@@ -363,12 +402,18 @@ export function fileChecks(file) {
   add("hook-motion", !early.length && moved < 0.985, `first 1.5 s: ${early.length} frozen stretch(es); frame 0 against 1.2 s SSIM ${moved.toFixed(3)}`, "تصویر در ثانیهٔ اول ثابت است");
   const frozen = freezes(file);
   add("still", !frozen.length, frozen.length ? `frozen: ${frozen.map(([s, d]) => `${s.toFixed(1)} s for ${Number.isFinite(d) ? d.toFixed(1) : "to the end"}`).join(", ")}` : "no 2.5 s of frozen picture", "بیش از ۲٫۵ ثانیه تصویر ثابت مانده است");
+  const held = heldPictures(file);
+  add("held", !held.length, held.length ? `held pictures over ${HOLD.max} s: ${held.map((h) => `${h.from}–${h.to} s`).join(", ")}` : `no picture held over ${HOLD.max} s (10 fps, eps ${HOLD.eps})`, "تصویر بیش از ۲ ثانیه تکان نمی‌خورد");
   const loop = likeness(file, 0, "last");
-  add("loop", loop >= 0.9, `first and last frame SSIM ${loop.toFixed(3)} (0.90 or more)`, "فریم آخر به فریم اول نمی‌خورد");
+  // upgrade-1204: the Divan rule is SSIM ≥ 0.97 (ahura-divan-style §5b); 0.90 let the desk test's 0.909 pass
+  add("loop", loop >= 0.97, `first and last frame SSIM ${loop.toFixed(3)} (0.97 or more)`, "فریم آخر به فریم اول نمی‌خورد");
   const loud = loudness(file);
   add("loudness", Math.abs(loud.lufs - TARGET.lufs) <= TARGET.tolerance && loud.tp <= TARGET.tp, `${loud.lufs.toFixed(1)} LUFS, true peak ${loud.tp.toFixed(1)} dBTP`, "بلندی صدا اندازه نیست");
   const dark = darkShare(file);
   add("dark", dark <= 0.35, `near-black pixels ${(100 * dark).toFixed(1)} % (35 % or less)`, "تصویر بیش از اندازه تاریک است");
+  // text fully in frame (Ali, 4 Dec 2026, every project): no text row touches the 12 px border of the frame for 0.5 s (shared checker, textgate-1204)
+  const tb = checkVideoSync(file);
+  add("text-frame", tb.ok && !tb.error, describeTextBounds(tb), "نوشته‌ای از لبهٔ قاب بیرون زده یا بریده شده است");
   return out;
 }
 

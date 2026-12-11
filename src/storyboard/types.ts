@@ -78,8 +78,30 @@ export type Mark =
 
 export type Road = { key: string; color: string; title: string; cost: string; source: string; object: ObjectId; risk?: number | null };
 
+/**
+ * upgrade-1204 (Ali, 4 Dec 2026: «veo okye»): an AI plate under a beat. A Veo clip of the physical map-table objects
+ * (ships, the strait, a mine, oil, money) fills the whole frame while the beat plays; the code keeps every word, number,
+ * label and caption on top, and an AI chip is drawn on every frame the plate is seen (ahura-video-qc G9). The map
+ * itself, routes, counts and places never come from a plate (ahura-ai-video-gen §10).
+ */
+export type Plate = {
+  /** file in the bundle's public folder, e.g. "plates/v1.mp4" */
+  src: string;
+  /** seconds into the clip where the beat starts (its clean range); the hook's plate keeps LOOP frames before it for the loop tail */
+  from?: number;
+  /** px the picture is raised (negative) so its hero sits in the art zone, clear of the source line and captions */
+  shift?: number;
+  /** seconds of usable clip (Veo: 8); a run never reads past it */
+  until?: number;
+  /** playback rate (Veo's 24 fps clips are never slowed below 0.75) */
+  rate?: number;
+  /** what the plate shows (asset log, storyboard) */
+  shows: string;
+};
+
 /** A beat: one narrator line and what shows it. The director cuts every beat into shots of 1 to 2 seconds. */
-export type Beat =
+export type Beat = BeatBody & { plate?: Plate };
+type BeatBody =
   | { kind: "hook"; cue: string; say?: string; look: Look; title: string; sub?: string; marks?: Mark[]; /** round 8: the words of the numbered places, in a fixed box (legend.ts) */ legend?: { n: number; text: string }[]; region?: string; /** where the first frame looks from: the globe (a dive), across (a pan) or very close; the concept sets it */ from?: Look; opening?: string }
   | { kind: "map"; cue: string; say?: string; look: Look; marks: Mark[]; caption?: string; source?: string; clear?: boolean; /** round 8: the words of the numbered places, in a fixed box (legend.ts) */ legend?: { n: number; text: string }[] }
   | { kind: "chart"; cue: string; say?: string; chart: ChartSpec }
@@ -114,6 +136,8 @@ export type ReelContent = {
   ai_label?: string;
   /** round 8: the map's callouts are numbered discs with a legend already (legend.ts): enrich() leaves the content as it is */
   legend?: boolean;
+  /** owner, 3 Dec 2026: «map» when the topic is a place, «desk» when it is not (acts.ts isGeographic; enrich sets it) */
+  room?: "map" | "desk";
 };
 
 export type Picture = { layer: "map" | "chart" | "number" | "flags" | "road" | "gauge" | "poll" | "title"; asset: string; beat: number; view?: string };

@@ -1,6 +1,6 @@
 // The Reels' sound effects, synthesized like the score (music.mjs): no sample, no licence, no download.
 // Written once into public/sfx/ and committed; a Reel plays them at its own moments (kit.tsx, <Sfx>).
-//   node sfx.mjs        writes public/sfx/{whoosh,hit,tick,pop,rise,swish}.wav and src/sound-code.json
+//   node sfx.mjs        writes public/sfx/{whoosh,hit,tick,pop,rise,swish,badge,thunk,riffle,glug,needle,zip,stamp}.wav and src/sound-code.json
 import fs from "node:fs";
 import path from "node:path";
 import { cueSamples } from "./src/badge-cue.mjs";
@@ -164,7 +164,127 @@ function badge() {
   return wav(pcm, pcm);
 }
 
-const all = { whoosh: whoosh(), hit: hit(), tick: tick(), pop: pop(), rise: rise(), swish: swish(), badge: badge() };
+// ---- the desk's objects (owner, 3 Dec 2026: each object acts on its word, with its own sound; acts.ts) ----
+
+/** A landing on the desk: a low sine 70–110 Hz with a 70 ms decay and a soft click (ahura-object-detail-3d §10). */
+function thunk(seconds = 0.35) {
+  const [L, R] = make(seconds);
+  let phase = 0;
+  for (let i = 0; i < L.length; i += 1) {
+    const t = i / RATE;
+    const f = 70 + 40 * Math.exp(-t * 30);
+    phase += (TAU * f) / RATE;
+    const s = Math.sin(phase) * Math.exp(-t / 0.07) + noise() * Math.exp(-t * 220) * 0.35;
+    L[i] = s;
+    R[i] = s;
+  }
+  return wav(L, R);
+}
+
+/** Paper counted: a fast train of tiny dry clicks that slows down (a bundle riffled). */
+function riffle(seconds = 0.5) {
+  const [L, R] = make(seconds);
+  let next = 0;
+  let gap = 0.012;
+  let env = 0;
+  let hp = 0;
+  let prev = 0;
+  for (let i = 0; i < L.length; i += 1) {
+    const t = i / RATE;
+    if (t >= next) {
+      env = 1;
+      next = t + gap;
+      gap *= 1.09;
+    }
+    env *= 0.993;
+    const x = noise();
+    hp = 0.85 * (hp + x - prev);
+    prev = x;
+    const s = hp * env * (1 - t / seconds);
+    L[i] = s * 0.9;
+    R[i] = s;
+  }
+  return wav(L, R);
+}
+
+/** Thick liquid: low bubbles whose pitch wobbles, under a soft noise bed (oil poured or filled). */
+function glug(seconds = 0.7) {
+  const [L, R] = make(seconds);
+  let phase = 0;
+  let lp = 0;
+  for (let i = 0; i < L.length; i += 1) {
+    const t = i / RATE;
+    const bub = (t * 9) % 1;
+    const f = 120 + 160 * bub * bub;
+    phase += (TAU * f) / RATE;
+    lp += 0.03 * (noise() - lp);
+    const env = Math.sin(Math.PI * Math.min(1, t / seconds)) ** 0.8;
+    const s = (Math.sin(phase) * Math.exp(-bub * 5) * 0.8 + lp * 1.6) * env;
+    L[i] = s;
+    R[i] = s;
+  }
+  return wav(L, R);
+}
+
+/** A needle swinging: a short ratchet of metal ticks that slows as it settles. */
+function needle(seconds = 0.45) {
+  const [L, R] = make(seconds);
+  let next = 0;
+  let gap = 0.02;
+  let env = 0;
+  for (let i = 0; i < L.length; i += 1) {
+    const t = i / RATE;
+    if (t >= next) {
+      env = 1;
+      next = t + gap;
+      gap *= 1.22;
+    }
+    env *= 0.985;
+    const s = (Math.sin(TAU * 3100 * t) * 0.5 + noise() * 0.5) * env;
+    L[i] = s;
+    R[i] = s * 0.85;
+  }
+  return wav(L, R);
+}
+
+/** A zip: dense ticks whose rate rises (a wallet opened, bills pulled). */
+function zip(seconds = 0.32) {
+  const [L, R] = make(seconds);
+  let next = 0;
+  let env = 0;
+  for (let i = 0; i < L.length; i += 1) {
+    const t = i / RATE;
+    const rate = 90 + 260 * (t / seconds);
+    if (t >= next) {
+      env = 1;
+      next = t + 1 / rate;
+    }
+    env *= 0.97;
+    const s = noise() * env * Math.sin(Math.PI * (t / seconds));
+    L[i] = s;
+    R[i] = s;
+  }
+  return wav(L, R);
+}
+
+/** «مُهر دیوان»: a dry, low stamp on wood with a short paper crack (the seal pressed). */
+function stamp(seconds = 0.5) {
+  const [L, R] = make(seconds);
+  let phase = 0;
+  let lp = 0;
+  for (let i = 0; i < L.length; i += 1) {
+    const t = i / RATE;
+    const f = 58 + 70 * Math.exp(-t * 40);
+    phase += (TAU * f) / RATE;
+    lp += 0.25 * (noise() - lp);
+    const s = Math.sin(phase) * Math.exp(-t / 0.09) + lp * Math.exp(-t * 60) * 1.4 + noise() * Math.exp(-t * 400) * 0.4;
+    L[i] = s;
+    R[i] = s;
+  }
+  return wav(L, R);
+}
+
+const all = { whoosh: whoosh(), hit: hit(), tick: tick(), pop: pop(), rise: rise(), swish: swish(), badge: badge(), thunk: thunk(), riffle: riffle(), glug: glug(), needle: needle(), zip: zip(), stamp: stamp() };
 for (const [name, bytes] of Object.entries(all)) {
   fs.writeFileSync(path.join(out, `${name}.wav`), bytes);
   console.log(`${name}.wav`, `${Math.round(bytes.length / 1024)} KB`);

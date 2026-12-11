@@ -29,6 +29,8 @@ export function hookFrom(b: Beat): Look | null {
 import type { Beat, Mark, ReelContent, Shot, Storyboard, Transition } from "./types";
 
 export const FPS = 30;
+/** owner, 3 Dec 2026: every Reel runs 30 to 40 seconds */
+export const REEL_SECONDS = [30, 40] as const;
 /** pass 4: how long the camera flies into a beat (Reel.tsx cameraKeys): a quick dive, a whip pan (render 1 at 22/30 frames left an empty frame at every cut) */
 export const TRAVEL = { dive: 14, pan: 6 } as const;
 /**
@@ -308,24 +310,35 @@ const isDive = (a: Look | null, b: Look) => !a || Math.max(a.span, b.span) / Mat
 const wordsIn = (s: string | undefined) => String(s ?? "").replace(/[؟?!.،,؛:«»"()]/g, " ").split(/\s+/).filter(Boolean).length;
 
 /** Cuts [from, to) into shots of MIN_SHOT…MAX_SHOT frames, each starting on a word when one is near; at least `need` shots. */
-export function cutBeat(from: number, to: number, wordStarts: number[], need: number): number[] {
+export function cutBeat(from: number, to: number, wordStarts: number[], need: number, grow = true): number[] {
   const len = to - from;
   const most = Math.max(1, Math.floor(len / MIN_SHOT));
-  const want = Math.min(most, Math.max(need, Math.ceil(len / MAX_SHOT)));
+  let want = Math.min(most, Math.max(need, Math.ceil(len / MAX_SHOT)));
   // the even cut, then each cut moved to the nearest word start within 8 frames that keeps the shots legal
   const cuts: number[] = [from];
+  // review of #36 (4 Dec 2026): with the real voice a pause (a «،» or «؛») can leave no word near the even cut; the cut
+  // then fell mid-silence, 0.4–0.7 s before its word, and the sync check refused the voiced Reel. When the near look
+  // finds nothing, a wider look (20 frames) takes the nearest word after which the rest of the beat can still be cut
+  // into 1–2 s shots, with one shot more if that is what it takes (not on a map beat or the hook); from there on the cuts are spaced from that word.
+  let shifted = false;
+  const near = (target: number, span: number, ok: (w: number) => boolean) => wordStarts.filter((w) => Math.abs(w - target) <= span).sort((a, b) => Math.abs(a - target) - Math.abs(b - target)).find(ok);
   for (let i = 1; i < want; i += 1) {
-    const even = from + Math.round((len * i) / want);
-    const near = wordStarts.filter((w) => Math.abs(w - even) <= 10).sort((a, b) => Math.abs(a - even) - Math.abs(b - even));
-    let c = even;
-    for (const w of near) {
-      const next = i + 1 < want ? from + Math.round((len * (i + 1)) / want) : to;
-      if (w - cuts[cuts.length - 1] >= MIN_SHOT && w - cuts[cuts.length - 1] <= MAX_SHOT && next - w >= MIN_SHOT && next - w <= MAX_SHOT) {
-        c = w;
-        break;
+    const last = cuts[cuts.length - 1];
+    const even = shifted ? last + Math.round((to - last) / (want - i + 1)) : from + Math.round((len * i) / want);
+    const next = shifted ? last + Math.round((2 * (to - last)) / (want - i + 1)) : i + 1 < want ? from + Math.round((len * (i + 1)) / want) : to;
+    const first = (w: number) => w - last >= MIN_SHOT && w - last <= MAX_SHOT;
+    const legal = (w: number) => first(w) && (i + 1 < want ? next : to) - w >= MIN_SHOT && (i + 1 < want ? next : to) - w <= MAX_SHOT;
+    const fits = (shotsLeft: number) => (w: number) => first(w) && to - w >= shotsLeft * MIN_SHOT && to - w <= shotsLeft * MAX_SHOT;
+    let c = near(even, 10, legal);
+    if (c === undefined && wordStarts.some((w) => w > last && w < to)) {
+      c = near(even, 20, fits(want - i));
+      if (c === undefined && grow && want < most) {
+        c = near(even, 20, fits(want - i + 1));
+        if (c !== undefined) want += 1;
       }
+      if (c !== undefined) shifted = true;
     }
-    cuts.push(c);
+    cuts.push(c ?? even);
   }
   return cuts;
 }
@@ -342,6 +355,16 @@ export function shotsFor(b: Beat, fps = FPS): number {
   return Math.min(Math.max(1, Math.floor(len / MIN_SHOT)), Math.max(need, Math.ceil(len / MAX_SHOT)));
 }
 
+/** A word as the caption shows it: no harakat, no tatweel (the say-text keeps them for the narrator only). */
+export const plainWord = (w: string): string => String(w).replace(/[ً-ْٰـ]/g, "");
+/** Tokens of a line for the caption-vs-script check: plain words, no punctuation, ZWNJ and spaces treated alike. */
+export const scriptTokens = (s: string): string[] =>
+  plainWord(String(s ?? ""))
+    .replace(/‌/g, "")
+    .replace(/[.,،؛:!?؟«»"()[\]…\-–—]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+
 export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Storyboard {
   const shots: Shot[] = [];
   const voice: Storyboard["voice"] = [];
@@ -350,7 +373,9 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
   let lastLook: Look | null = null;
   const hookBeat = c.beats[0];
   const homeLook: Look | null = hookBeat && hookBeat.kind === "hook" ? hookBeat.look : null;
-  c.beats.forEach((b, bi) => {
+  // owner, 3 Dec 2026: «هر ویدیو ۳۰ تا ۴۰ ثانیه». A Reel whose lines are shorter keeps its last beat (the question, the
+  // seal, the badge) on screen until 30 s; a longer one fails the length check (checks.ts) and the writer cuts a line.
+  const lenOf = (b: Beat) => {
     const line = lines.find((l) => l.cue === b.cue);
     const lead = b.kind === "hook" ? LEAD.hook : LEAD.other;
     const ws = line?.words?.length ? line.words : line ? [] : guessWords(b.say ?? "", fps);
@@ -358,10 +383,19 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
     const need = viewsOf(b);
     let len = Math.max(floorOf(b), spoken ? lead + spoken + PAD : 0, need * MIN_SHOT);
     if (b.kind === "poll") len = Math.max(len, need * MIN_SHOT + LOOP);
+    return { line, lead, ws, need, len };
+  };
+  const minTotal = Math.round(REEL_SECONDS[0] * fps);
+  const extra = (c.platform ?? "reels") === "reels" ? Math.max(0, minTotal - c.beats.reduce((n, b) => n + lenOf(b).len, 0)) : 0;
+  c.beats.forEach((b, bi) => {
+    const { line, lead, ws, need, len: len0 } = lenOf(b);
+    const len = len0 + (bi === c.beats.length - 1 ? extra : 0);
     if (line) voice.push({ file: line.file, from: at + lead, frames: line.frames, cue: b.cue });
-    for (const w of ws) words.push({ text: w.text, at: (at + lead + w.from) / fps, end: (at + lead + w.from + w.frames) / fps, cue: b.cue });
+    // upgrade-1204: the take may carry harakat for the narrator (ahura-video-qc G3); the caption shows the script's plain word
+    for (const w of ws) words.push({ text: plainWord(w.text), at: (at + lead + w.from) / fps, end: (at + lead + w.from + w.frames) / fps, cue: b.cue });
     const starts = ws.map((w) => at + lead + w.from);
-    const cuts = cutBeat(at, at + len, starts, need);
+    // a map beat and the hook bring a mark with every shot (enrich.ts): they never get a shot more than their marks
+    const cuts = cutBeat(at, at + len, starts, need, b.kind !== "map" && b.kind !== "hook");
     const marks = marksOf(b);
     const beatLook = lookOfBeat(b);
     // pass 4: the beat's numbered discs, and those already on the map before each shot

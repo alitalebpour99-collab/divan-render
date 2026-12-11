@@ -234,3 +234,33 @@ moves it a little); a thing whose story ends fades out over 9 frames; the Reel i
 names on the frame before keep their place first, a blink under 15 frames is never drawn, the shorter side of a gap
 under 30 frames is dropped, and every word and thing fades in and out. mapcheck's rule `blink` fails any Reel where
 something is gone for 1 to 30 frames and back.
+
+## «10/10» (3 Dec 2026): what the owner asked and what became permanent
+
+- **A map for a dollar figure says nothing.** `isGeographic` sends a topic with no place to the desk (`room: "desk"`).
+  The trap: Remotion merges the composition's defaultProps into the input props. The sample's `stage` object leaked into
+  every desk Reel and drew the map again, so the field is called `room`.
+- **Small cards and icons that sit still.** Each desk object is 560–820 px wide and acts on its narrated word (±0.3 s)
+  with its own sound. A nudge fills any stillness over 1.5 s. The `acts` check fails a Reel that breaks this.
+- **An accurate map is a checked map.** LCC for a region (blended from orthographic, so a dive does not jump).
+  geoBoundaries laid over Natural Earth and over every coordinate (`scripts/overlay-check.mjs`).
+  - The first run put the Persian Gulf, Baghdad and Riyadh "in Iran": geoBoundaries' rings are RFC 7946
+    (counter-clockwise), and d3 read them as "the whole earth but Iran". They are rewound in the build.
+  - The next run failed three coasts (Caspian, Indus delta, Bahrain's reclaimed land), not borders. Lake holes and islets
+    are left out, land borders and coasts are reported apart, and the three coasts carry a ⚠ and their reason.
+- **Covers from frame 0 are black.** Every Reel has a designed cover with a question (`ReelCover`). Instagram gets it as
+  `cover_url`, with `thumb_offset` ≥ 500 ms as the fallback. The cover's object is sized to the room under the question:
+  a four-line question pushed the barrel over its last line.
+- **30–40 s.** A Reel shorter than 30 s holds its last beat. The checks fail anything over 40 s.
+- **The length rule has to reach the writer (review, 4 Dec 2026).** The 30–40 s check lived only in `checks.ts`; the
+  writers were told «30 to 90 seconds» and a long map draft was dropped after the fact-check with a reason nobody read.
+  Now both writers get `lengthBrief()` (seconds and a letter budget) in their prompt, every draft is measured
+  (`draftLength`), a long one goes back to the writer once with `lengthRetry()`, a render refused for length frees its
+  slot and tells the owner the seconds (`TOO_LONG`, `run.ts`). `actProblems` reports a beat with no shot instead of
+  crashing on `shots[-1]` (`tests/review36.test.mjs`).
+- **What the voiced test Reel showed (4 Dec 2026, frame sheet every 0.5 s).** The gate passed, yet: every desk object
+  dropped from 520 px above its place through the header pills, the AI label and the hook title; the seal's stamp came
+  down through the poll's question; the gauge's road letters sat on its numerals. Objects and the seal now draw in a window
+  below their beat's words (`PROP_WINDOW_TOP`), the letters stand on discs inside the numerals (`KEY_R`). The real voice
+  reads ~10 letters a second, not the 13 that `guessWords` assumes (the desk sample runs ~46 s voiced); a pause in the
+  voice left a cut mid-silence and failed `sync` (`cutBeat` now looks 20 frames wide). Both writers now get the length.

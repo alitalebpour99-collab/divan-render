@@ -111,9 +111,20 @@ const firstAt = (text: string, fa: string[], en: string[]) => {
 
 export type TopicHit = { topic: string; objects: MapObjectId[]; score: number; at: number };
 
+/**
+ * upgrade-1204: a thing the line denies is not drawn. «مسیرهای اصلی مین ندارد» put a mine on the map exactly where the
+ * line said there is none. The word before a negated «have/be» verb, and a word after «بی/بدون/no/free of», are dropped.
+ */
+export function denied(t: string): string {
+  return t
+    .replace(/\S+(\s+(?:ندارد|ندارند|نداشت|نداشتند|نیست|نیستند|نبود|نبودند))/gu, " $1")
+    .replace(/(^|\s)(?:بی‌|بی-|بدون\s+)\S+/gu, "$1")
+    .replace(/(^|\s)(?:no|free of|without)\s+\S+/gu, "$1");
+}
+
 /** The topics a text is about, the strongest first (ties: the one said first). */
 export function topicsOf(text: string): TopicHit[] {
-  const t = norm(text);
+  const t = denied(norm(text));
   const out: TopicHit[] = [];
   for (const tp of TOPICS) {
     let n = 0;
@@ -338,7 +349,10 @@ export function placeObjects(b: Extract<Beat, { kind: "hook" | "map" }>, ids: Ma
         // round 8 (owner: «خریص میدان نفتی خشکی است: پمپ‌جک، نه پالایشگاه»): a place its words call an oil field, on land, is a
         // pumpjack, whatever the sentence's other target is
         const field = BUILDINGS.has(target) && isLand(p.at) && callouts.some((c) => deg([c.m.lon, c.m.lat], p.at) < look.span * 0.08 && /میدان\s*نفتی|میدان‌نفتی|oil\s*field|oilfield/i.test(`${c.m.bold} ${c.m.sub ?? ""}`));
-        push(p.i, { kind: "object", id: field ? "pumpjack" : target, lon: p.at[0], lat: p.at[1], move: way ? "approach" : "stand", ...(way ? { path: way } : {}), ...(hit ? { fire: striker ? 32 : 12 } : {}) });
+        // upgrade-1204 (owner 22 Nov: the count must match the news): «سه نفتکش … به مین خوردند» on one approximate place is
+        // one struck ship with its «۳×» badge, never one ship alone
+        const n = plainShip(target) && mine.length === 1 ? (shipCount(s.text) ?? 1) : 1;
+        push(p.i, { kind: "object", id: field ? "pumpjack" : target, lon: p.at[0], lat: p.at[1], move: way ? "approach" : "stand", ...(way ? { path: way } : {}), ...(hit ? { fire: striker ? 32 : 12 } : {}), ...(n > 1 ? { count: n } : {}) });
       }
       // a mine floats beside the ship it struck (to the west, so the two do not meet)
       if (own.includes("mine")) push(p.i, { kind: "object", id: "mine", lon: p.at[0] - look.span * (target ? 0.085 : 0), lat: p.at[1] - look.span * (target ? 0.035 : 0), move: "stand" });

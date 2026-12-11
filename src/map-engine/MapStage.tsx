@@ -1,8 +1,10 @@
 // <MapStage>: the container of every map. One orthographic projection turned to the camera's look (camera.ts), so the
-// globe, a dive and a regional map are the same picture at different spans. Layers, in this order: sky, sea, land,
+// globe, a dive and a regional map are the same picture at different spans; under a span of 60° it blends into
+// Lambert Conformal Conic (projection.ts), the projection of a regional map table. Layers, in this order: sky, sea, land,
 // fills, hatching, borders, lines, pins, comets, labels (map-engine-fa.md §3). The layers read the view from context.
 import React from "react";
-import { geoDistance, geoGraticule, geoOrthographic, geoPath } from "d3-geo";
+import { geoDistance, geoGraticule, geoOrthographic, geoPath, geoProjection } from "d3-geo";
+import { blendRaw, lccWeight } from "./projection";
 import { scaleOf, type Look } from "./camera";
 import type { Theme } from "./theme";
 import { worldFor } from "./world";
@@ -34,7 +36,10 @@ export function makeView(look: Look, frame: Frame, theme: Theme, f: number, uid 
   const scale = scaleOf(look.span, frame.w);
   const cx = frame.x + frame.w / 2;
   const cy = frame.y + frame.h / 2;
-  const proj = geoOrthographic()
+  // a regional map table is Lambert Conformal Conic, blended in from the globe (projection.ts; owner, 3 Dec 2026)
+  const w = lccWeight(look.span);
+  const base = w > 0 ? geoProjection(blendRaw(look.lon, look.lat, look.roll ?? 0, w) as never) : geoOrthographic();
+  const proj = base
     .rotate([-look.lon, -look.lat, look.roll ?? 0])
     .scale(scale)
     .translate([cx, cy])

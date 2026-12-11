@@ -292,7 +292,10 @@ async function render(job) {
         step(`frame ${renderedFrames} of ${composition.durationInFrames}`);
       }
     };
-    await renderMedia({ composition, serveUrl: serve, codec: "h264", crf: 20, pixelFormat: "yuv420p", audioCodec: "aac", audioBitrate: "160k", inputProps, outputLocation: video, concurrency: CONCURRENCY, chromiumOptions, cancelSignal, timeoutInMilliseconds, onProgress });
+    await renderMedia({ composition, serveUrl: serve, codec: "h264", crf: 20, pixelFormat: "yuv420p", audioCodec: "aac", audioBitrate: "160k", inputProps, outputLocation: video, concurrency: CONCURRENCY, chromiumOptions, cancelSignal, timeoutInMilliseconds, onProgress,
+      // the AI plates (OffthreadVideo) would otherwise take half the free memory for their frame cache: on the 4 GB shared render
+      // worker the compositor was killed at frame 562 of 1124 (11 Dec 2026); render.mjs has always capped it like this
+      offthreadVideoCacheSizeInBytes: Number(process.env.RENDER_VIDEO_CACHE_MB ?? 192) * 1024 * 1024, offthreadVideoThreads: 1 });
     console.log(`Reel ${job.id}: ${finish(video, seconds)}`);
     // the index in front of the media, so the Reel starts playing before it has all arrived (no ffmpeg here)
     console.log(`Reel ${job.id}: ${faststart(video)}`);

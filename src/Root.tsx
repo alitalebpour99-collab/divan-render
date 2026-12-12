@@ -4,6 +4,7 @@ import decisionSample from "../samples/decision-oil.json";
 import { direct } from "./storyboard/director";
 import { enrich } from "./storyboard/enrich";
 import { storyboardChecks } from "./storyboard/checks";
+import { faContent, planIntents, subtitlePages } from "./storyboard/narration";
 import { fromDecision } from "./storyboard/fromDecision";
 import { Reel, ReelCover, shipClocks } from "./storyboard/Reel";
 import { RoomStory, storyDuration } from "./storyboard/RoomStory";
@@ -21,7 +22,8 @@ const frame = { width: 1080, height: 1920, fps: 30 };
 
 type In = (ReelContent | DecisionProps) & { voiceIn?: VoiceLine[]; music?: string };
 // round 3: every map beat brought up to a mark per 1.5 s from the ground in view (enrich.ts; never news)
-export const contentOf = (p: In): ReelContent => enrich((p as ReelContent).engine === "storyboard" ? (p as ReelContent) : fromDecision(p as DecisionProps));
+// narration-1211: Persian digits on every string the Reel draws («1,288» never reaches the screen)
+export const contentOf = (p: In): ReelContent => faContent(enrich((p as ReelContent).engine === "storyboard" ? (p as ReelContent) : fromDecision(p as DecisionProps)));
 
 /** The storyboard, its checks, the narrator's lines where it put them: all known before a frame is drawn. */
 const reelMeta = ({ props }: { props: In }) => {
@@ -30,9 +32,13 @@ const reelMeta = ({ props }: { props: In }) => {
   const qc = storyboardChecks(content, storyboard);
   // pass 3: the ships' clocks (a column's place on its lane is searched once, here) travel with the storyboard
   const clocks = Object.fromEntries(shipClocks(content, storyboard));
+  // narration-1211 (Ali: «ربط خاصی به حرف راوی ندارد … زیرنویس‌ها کامل‌تر»): each clause's visual beat on its word, and the
+  // whole narration as phrase pages; the renderer draws exactly these, the checks judged exactly these
+  const intents = planIntents(content, storyboard).intents;
+  const subs = subtitlePages(storyboard, content);
   return {
     durationInFrames: storyboard.total,
-    props: { ...content, voiceIn: props.voiceIn, music: props.music, storyboard: { ...storyboard, clocks }, qc, drone: true, voice: storyboard.voice.map((v) => ({ file: v.file, from: v.from, frames: v.frames })) },
+    props: { ...content, voiceIn: props.voiceIn, music: props.music, storyboard: { ...storyboard, clocks, intents, subs }, qc, drone: true, voice: storyboard.voice.map((v) => ({ file: v.file, from: v.from, frames: v.frames })) },
   };
 };
 

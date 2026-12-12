@@ -104,6 +104,8 @@ const lookFrames = (b: Beat, fps: number) => {
 export const readFrames = (b: Beat, fps = FPS) => (b.kind === "hook" ? 0 : Math.round((screenWords(b) / READ_WPS) * fps) + lookFrames(b, fps));
 /** The least a beat lasts without a narrator, in frames. */
 // pass 5 (the judge: «the hook's title vanishes at 1 s»): the hook holds its title at least 2.5 s
+/** narration-1211: frames a narrated beat may stay after its line for its words on screen to be read. */
+export const READ_OVER = 30;
 const floorOf = (b: Beat) => Math.max(b.kind === "hook" ? 75 : b.kind === "chart" ? 105 : b.kind === "poll" ? 3 * 32 + LOOP : viewsOf(b) * 40, readFrames(b));
 
 /** Words of a line said at about 13 letters a second, when no narrator read it (samples, a Reel held without voice). */
@@ -381,7 +383,11 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
     const ws = line?.words?.length ? line.words : line ? [] : guessWords(b.say ?? "", fps);
     const spoken = line ? line.frames : ws.length ? ws[ws.length - 1].from + ws[ws.length - 1].frames : 0;
     const need = viewsOf(b);
-    let len = Math.max(floorOf(b), spoken ? lead + spoken + PAD : 0, need * MIN_SHOT);
+    // narration-1211 (Ali: «ربط خاصی به حرف راوی ندارد»; faster pace, no dead air): a narrated beat is read while it is
+    // heard, so its on-screen reading time may outlast the narrator by READ_OVER at most (m1 of divan-1205-c sat 3 s
+    // silent after its line for its legend's words, a held picture)
+    const said = spoken ? lead + spoken + PAD : 0;
+    let len = Math.max(line && said ? Math.min(floorOf(b), said + READ_OVER) : floorOf(b), said, need * MIN_SHOT);
     if (b.kind === "poll") len = Math.max(len, need * MIN_SHOT + LOOP);
     return { line, lead, ws, need, len };
   };

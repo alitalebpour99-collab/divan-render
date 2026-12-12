@@ -26,6 +26,7 @@ const LEGEND_GAP = LEGEND.gap;
 import { SeaDetail, ScaleAndNorth, scaleGeom } from "../map-engine/detail";
 import { SEA_PLACES_FA } from "../map-engine/names";
 import type { Beat, ChartSpec, Mark, ReelContent, Shot, Storyboard } from "./types";
+import { COUNT_S, faNumber, norm, pageAt, plateWindows, planIntents, subtitlePages, SUB_LEAD, type Intent, type SubPage } from "./narration";
 
 export const ROOM = { bg: "#1a2330", bg2: "#202b3a", edge: "#151d28", panel: "rgba(30,41,58,0.94)", line: "#34445a", paper: "#f3efe6", mute: "#a3afbd", amber: "#ffb020", hit: "#ff4d40" };
 const L = 64;
@@ -40,7 +41,8 @@ const STAGE = { x: 0, y: 0, w: 1080, h: 1920 };
 const SAFE = { x: L, y: 560, w: COLW, h: 840 };
 /** the one source line of a shot: one short line, always in the same place (round 2: «one source line») */
 // upgrade-1204: the source line sits over the 60 px caption (caption zone 1446–1530, inside the 380 px bottom rail)
-const SOURCE_TOP = 1380;
+/** narration-1211: the source line stands above the subtitle band (1396–1536) */
+const SOURCE_TOP = 1338;
 
 const clamp = { extrapolateLeft: "clamp", extrapolateRight: "clamp" } as const;
 const ease = Easing.bezier(0.2, 0.8, 0.2, 1);
@@ -107,6 +109,19 @@ function cameraKeys(sb: Storyboard, c?: ReelContent): Key[] {
       // pass 5: along a followed line the camera glides the whole shot, with the line as it draws
       const travel = s.motion.follow !== undefined && !into ? len : !into && inBeat > 0 ? len : s.motion.camera === "dive" ? Math.min(len, into ? TRAVEL.dive : 40) : Math.min(len, into ? TRAVEL.pan : 22);
       if (keys[keys.length - 1].at < a) keys.push({ at: a, ...prev });
+      // narration-1211: a place named in this shot: the camera holds its glide until the word, then flies to the place
+      // and comes in on it (1 s), so the map turns where the narrator says it (Ali: «ربط خاصی به حرف راوی ندارد»)
+      const place = (sb.intents ?? []).find((x) => x.kind === "place" && x.lon !== undefined && x.lat !== undefined && x.at >= s.start && x.at < s.start + s.dur);
+      if (place) {
+        const F = Math.max(a + 2, Math.round(place.at * sb.fps) - 3);
+        const to: Look = { ...look0, lon: place.lon!, lat: place.lat!, span: Math.max(0.6, Math.min(look0.span * 0.6, 3)), tilt: Math.min(30, (look0.tilt ?? 0) + 6) };
+        const pre = { ...look, span: look.span * (F - a > 12 ? 1.25 : 1) };
+        if (F - a > 6) keys.push({ at: F, ...pre, ease: "inOut" });
+        keys.push({ at: F + 28, ...to, ease: "inOut" });
+        if (F + 28 < a + len) keys.push({ at: a + len, ...to, span: to.span * 0.94, ease: "linear" });
+        prev = to;
+        continue;
+      }
       keys.push({ at: a + travel, ...look, ease: "inOut" });
       // after the move the camera keeps creeping the same way (a tenth further), so the frame is never still
       if (travel < len) keys.push({ at: a + len, ...look, span: look.span * 0.94, ease: "linear" });
@@ -416,7 +431,9 @@ function marksRaw(c: ReelContent, sb: Storyboard, f: number, inLoop: boolean, ca
       // pass 4: everything a flying first shot brings (its things too, not only its discs) lands with its header, together
       // a column on the Reel's clock is already sailing (it never blinks out while the camera flies)
       const onClock = m.kind === "object" && Boolean(clockKey(m)) && (m.count ?? 1) > 1;
-      const at0 = s.beat === 0 && s.n === 1 ? (strike ? 6 : -60) : Math.round(s.start * sb.fps) + 3 + (onClock ? 0 : arriveOf(sb.shots, s, sb.fps));
+      const said = (sb.intents ?? []).find((x) => x.beat === s.beat && x.mark === i);
+      // narration-1211: a mark the narrator names lands on its word (2 frames early), not on its shot's cut
+      const at0 = said && !(s.beat === 0 && s.n === 1) ? Math.round(said.at * sb.fps) - 2 : s.beat === 0 && s.n === 1 ? (strike ? 6 : -60) : Math.round(s.start * sb.fps) + 3 + (onClock ? 0 : arriveOf(sb.shots, s, sb.fps));
       // round 8: a thing the beat before left on the map keeps its clock (never a gap at the cut, never drawn afresh)
       const key = markKey(m);
       const held = key && !inLoop ? heldOf(carry, key, m) : undefined;
@@ -966,7 +983,9 @@ const Source: React.FC<{ text?: string; k: number; top?: number }> = ({ text, k,
   ) : null;
 
 /** A big figure: it counts up to its value under the pen's amber, then what it means, then its source. */
-const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number; view: number; withProp?: boolean; /** upgrade-1204: over an AI plate the figure stands in the title zone (230–560), clear of the plate's object */ onPlate?: boolean }> = ({ b, local, view, withProp = false, onPlate = false }) => {
+const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number; view: number; withProp?: boolean; /** upgrade-1204: over an AI plate the figure stands in the title zone (230–560), clear of the plate's object */ onPlate?: boolean; /** narration-1211: frames into the beat when the narrator says the figure (it counts from there) */ countAt?: number }> = ({ b, local: local0, view, withProp = false, onPlate = false, countAt = 0 }) => {
+  const local = local0 - countAt;
+  if (local < -4) return null;
   const m = /([0-9۰-۹][0-9۰-۹٬,]*(?:[٫.][0-9۰-۹]+)?)/.exec(b.big);
   const latin = m ? m[1].replace(/[۰-۹]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))).replace(/[٬,]/g, "").replace("٫", ".") : null;
   const value = latin ? Number(latin) : NaN;
@@ -975,8 +994,8 @@ const NumberPic: React.FC<{ b: Extract<Beat, { kind: "number" }>; local: number;
   const shown = m && Number.isFinite(value) ? b.big.replace(m[1], faNum(value * k, decimals)) : b.big;
   return (
     <AbsoluteFill>
-      <div style={{ position: "absolute", top: onPlate ? 318 : withProp ? 1010 : 700, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR, textAlign: "right" }}>
-        <div style={{ fontWeight: 800, fontSize: onPlate ? 128 : withProp ? 150 : 190, color: ROOM.amber, lineHeight: 1, whiteSpace: "nowrap", textShadow: "0 0 60px rgba(255,176,32,0.35)" }}>{shown}</div>
+      <div style={{ position: "absolute", top: onPlate ? 392 : withProp ? 1010 : 700, left: L, width: COLW, direction: "rtl", fontFamily: VAZIR, textAlign: "right" }}>
+        <div style={{ fontWeight: 800, fontSize: onPlate ? 128 : withProp ? 150 : 190, color: ROOM.amber, lineHeight: 1, opacity: Math.min(1, (local + 4) / 4), whiteSpace: "nowrap", textShadow: "0 0 60px rgba(255,176,32,0.35)" }}>{shown}</div>
         <div style={{ fontWeight: 700, fontSize: 52, color: ROOM.paper, marginTop: withProp ? 10 : 18, opacity: view >= 1 ? 1 : 0.0, transform: `translateY(${view >= 1 ? 0 : 20}px)` }}>{b.unit}</div>
         {withProp || onPlate ? null : <div style={{ fontWeight: 600, fontSize: 48, color: ROOM.paper, marginTop: 26, lineHeight: 1.45, opacity: view >= 1 ? 1 : 0 }}>{b.text}</div>}
       </div>
@@ -1174,14 +1193,16 @@ function roadLines(p: ReelContent): Record<string, [number, number][]> {
   return out;
 }
 
-const PollPic: React.FC<{ b: Extract<Beat, { kind: "poll" }>; local: number; view: number; f: number; badge?: string; len: number }> = ({ b, local, view, f, badge, len }) => {
+const PollPic: React.FC<{ b: Extract<Beat, { kind: "poll" }>; local: number; view: number; f: number; badge?: string; len: number; /** narration-1211: frames into the beat when each option is said (undefined: in turn after the said ones) */ optAt?: (number | undefined)[] }> = ({ b, local, view, f, badge, len, optAt }) => {
   const badgeAt = Math.max(30, len - LOOP - 46);
   const bk = rise(local, badgeAt, 8) * (1 - interpolate(local, [len - LOOP - 6, len - LOOP], [0, 1], clamp));
   return (
     <AbsoluteFill>
       <div style={{ position: "absolute", top: 1010, left: L + 20, width: COLW - 40, direction: "rtl", display: "flex", flexDirection: "column", gap: 16 }}>
         {b.options.map((o, i) => {
-          const k = rise(local, 8 + i * 12, 10);
+          const said = optAt?.filter((x): x is number => x !== undefined) ?? [];
+          const at = optAt?.[i] ?? (said.length ? Math.max(...said) + 14 + i * 6 : 8 + i * 12);
+          const k = rise(local, at, 10);
           const glow = 0.5 + 0.5 * Math.sin((f - i * 10) / 6);
           return (
             <div key={i} style={{ display: "flex", alignItems: "center", gap: 22, background: "rgba(11,17,29,0.72)", border: `3px solid ${o.color}`, borderRadius: 24, padding: "10px 22px", transform: `translateX(${(1 - k) * 60}px)`, opacity: k, boxShadow: `0 0 ${20 + glow * 30}px ${o.color}55` }}>
@@ -1223,18 +1244,38 @@ const DemandPic: React.FC<{ b: Extract<Beat, { kind: "demand" }>; local: number;
 
 // ---------------- the frame ----------------
 
-const Header: React.FC<{ s: Shot; local: number; big: boolean; color: string; arrive?: number; again?: boolean }> = ({ s, local, big, color, arrive = 0, again = false }) => {
+const Header: React.FC<{ s: Shot; local: number; big: boolean; color: string; arrive?: number; again?: boolean; /** narration-1211: the header's words the narrator is saying now, lit, with frames since the word */ lit?: { text: string; t: number; value?: number; decimals?: number; year?: boolean } }> = ({ s, local, big, color, arrive = 0, again = false, lit }) => {
   if (!s.text.header || s.picture.layer === "chart" || s.picture.layer === "number" || s.picture.layer === "road" || s.picture.layer === "gauge") return null;
   // words snap in (5 frames): a cross-fade caught half-way read as ghosted text on the judge's sheets (round 3A)
   // pass 5 (the judge: «the header blinks at 11.0 s»): a beat's header snaps in on its first shot and stays through its cuts
   const k = big || again ? 1 : rise(local, arrive, 5);
   return (
-    <div style={{ position: "absolute", top: 330, left: L, width: COLW, direction: "rtl", textAlign: "right", fontFamily: VAZIR, opacity: k, transform: `translateY(${(1 - k) * 24}px)` }}>
-      <div style={{ fontWeight: 800, fontSize: big ? 92 : 76, color, lineHeight: 1.22, textShadow: "0 4px 24px rgba(0,0,0,0.55)" }}>{s.text.header}</div>
+    <div style={{ position: "absolute", top: HEADER_TOP, left: L, width: COLW, direction: "rtl", textAlign: "right", fontFamily: VAZIR, opacity: k, transform: `translateY(${(1 - k) * 24}px)` }}>
+      <div style={{ fontWeight: 800, fontSize: big ? 92 : 76, color, lineHeight: 1.22, textShadow: "0 4px 24px rgba(0,0,0,0.55)" }}>{litHeader(s.text.header, lit)}</div>
       {s.text.sub && s.picture.layer !== "poll" ? <div style={{ fontWeight: 700, fontSize: 48, color: ROOM.paper, marginTop: 8 }}>{s.text.sub}</div> : null}
     </div>
   );
 };
+
+/** narration-1211 (Ali: «۴/۵ sits too close to the top pill»): the header stands 56 px under the pill row (236–300), not 30. */
+export const HEADER_TOP = 356;
+/** narration-1211: the figure or year the narrator says, lit in its header on the word (a pill pops in 6 frames). */
+function litHeader(text: string, lit?: { text: string; t: number; value?: number; decimals?: number; year?: boolean }): React.ReactNode {
+  if (!lit || lit.t < 0) return text;
+  const i = text.indexOf(lit.text);
+  if (i < 0) return text;
+  const k = interpolate(lit.t, [0, 6], [0, 1], { ...clamp, easing: Easing.out(Easing.back(2)) });
+  // a figure counts up to what is said (36 frames, ease-out expo); a year simply lights
+  const kc = interpolate(lit.t, [0, 36], [0, 1], { ...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1) });
+  const shown = lit.value !== undefined && !lit.year ? faNumber(lit.value * kc, lit.decimals ?? 0) : lit.text;
+  return (
+    <>
+      {text.slice(0, i)}
+      <span style={{ display: "inline-block", background: ROOM.amber, color: ROOM.bg, borderRadius: 14, padding: "0 12px", transform: `scale(${0.86 + 0.14 * k})`, textShadow: "none" }}>{shown}</span>
+      {text.slice(i + lit.text.length)}
+    </>
+  );
+}
 
 /** Letters (spaces included) one caption line holds at 60 px inside the 820 px column. */
 export const CAPTION_CHARS = 22;
@@ -1282,6 +1323,194 @@ const Caption: React.FC<{ sb: Storyboard; f: number }> = ({ sb, f }) => {
       </span>
     </div>
   );
+};
+
+/** narration-1211: the subtitle band (y 1396–1536, x 64–940): two phrase lines, inside the safe zones. */
+export const SUB_BOX = { top: 1396, left: 64, width: 876, size: 52, minSize: 44 };
+/** On the poll the options, the badge and the seal hold the lower half: the line stands under the question, in the title zone. */
+export const SUB_POLL_TOP = 488;
+/**
+ * narration-1211 (Ali: «زیرنویس‌ها درست‌تر و کامل‌تر باشند»): every word the narrator says, as phrase pages of one or two
+ * lines cut at punctuation and phrase boundaries (narration.ts), the word being said in amber on its own time (±0 ms:
+ * the same word times the voice was cut on, lit SUB_LEAD early). Persian digits, ZWNJ as written in the script.
+ */
+const Subtitles: React.FC<{ pages: SubPage[]; f: number; fps: number; top: number }> = ({ pages, f, fps, top }) => {
+  const t = f / fps;
+  const page = pageAt(pages, t);
+  if (!page) return null;
+  const k = interpolate(t, [page.from, page.from + 0.1], [0, 1], clamp);
+  return (
+    <div style={{ position: "absolute", top, left: SUB_BOX.left, width: SUB_BOX.width, direction: "rtl", textAlign: "center", fontFamily: VAZIR, fontWeight: 700, lineHeight: 1.3, opacity: k }}>
+      {page.lines.map((l, li) => {
+        const line = l.words.map((w) => w.text).join(" ");
+        // Vazirmatn bold sets joined Persian at ~0.5 em a letter: a long line steps down to fit, never past minSize
+        const size = Math.max(SUB_BOX.minSize, Math.min(SUB_BOX.size, Math.floor((SUB_BOX.width - 40) / Math.max(1, line.length * 0.5))));
+        return (
+          <div key={li} style={{ fontSize: size, whiteSpace: "nowrap" }}>
+            <span style={{ background: "rgba(13,19,34,0.8)", borderRadius: 14, padding: "2px 16px" }}>
+              {l.words.map((w, wi) => {
+                const on = t >= w.at - SUB_LEAD && t < w.end + 0.08;
+                const past = t >= w.end + 0.08;
+                return (
+                  <React.Fragment key={w.j}>
+                    <span style={{ color: on ? ROOM.amber : past ? ROOM.paper : "rgba(236,239,245,0.62)" }}>{w.text}</span>
+                    {wi < l.words.length - 1 ? " " : ""}
+                  </React.Fragment>
+                );
+              })}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+/** A mine, drawn small (a sphere with its horns), for chips and counted piles. */
+const MineGlyph: React.FC<{ r: number; c?: string }> = ({ r, c = "#c9ced8" }) => (
+  <g>
+    {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
+      <line key={a} x1={0} y1={0} x2={Math.cos((a * Math.PI) / 180) * r * 1.45} y2={Math.sin((a * Math.PI) / 180) * r * 1.45} stroke={c} strokeWidth={Math.max(1, r * 0.28)} />
+    ))}
+    <circle r={r} fill="#2a3242" stroke={c} strokeWidth={Math.max(1, r * 0.22)} />
+  </g>
+);
+const PileMine: React.FC<{ r: number; fill: string }> = ({ r, fill }) => (
+  <g>
+    <rect x={-r * 1.3} y={-r * 0.16} width={r * 2.6} height={r * 0.32} fill={fill} />
+    <rect x={-r * 0.16} y={-r * 1.3} width={r * 0.32} height={r * 2.6} fill={fill} />
+    <circle r={r} fill={fill} />
+  </g>
+);
+const TankerGlyph: React.FC<{ s: number }> = ({ s }) => (
+  <g transform={`scale(${s})`}>
+    <path d="M-40 4 L36 4 L44 -6 L-44 -6 Z" fill="#c43c32" />
+    <rect x={-44} y={-14} width={88} height={8} fill="#2b3550" />
+    <rect x={22} y={-30} width={14} height={16} fill="#e9ecf2" />
+  </g>
+);
+const glyphOf = (id: string | undefined, size: number) => (id === "mine" ? <MineGlyph r={size * 0.32} /> : id === "tanker" ? <TankerGlyph s={size / 100} /> : null);
+
+/**
+ * narration-1211: the visual beat of each clause on its word (narration.ts planIntents) that is not the map's camera, a
+ * mark, a plate or the beat's own picture: a count (with its quantity, a token a unit), a place's ring and name, the two
+ * sides of a claim, a thing named over a plate, a question's card. Each stays until the next beat of its beat.
+ */
+const IntentLayer: React.FC<{ p: ReelContent; sb: Storyboard; f: number; look: Look; plateOn: boolean }> = ({ p, sb, f, look, plateOn }) => {
+  const fps = sb.fps;
+  const t = f / fps;
+  const all = sb.intents ?? [];
+  const beatOf = (i: number) => sb.shots.filter((s) => s.beat === i);
+  const endOf = (i: number) => {
+    const sh = beatOf(i);
+    return sh.length ? sh[sh.length - 1].start + sh[sh.length - 1].dur : 0;
+  };
+  const view = makeView(look, STAGE, DIVAN, f, "intent");
+  const out: React.ReactNode[] = [];
+  // the two sides of a claim: both cards stay for the beat, the one being said lit
+  const sides = all.filter((x) => x.kind === "split" && t >= x.at - 0.1 && t < endOf(x.beat));
+  if (sides.length) {
+    const b = p.beats[sides[0].beat] as { legend?: { n: number; text: string }[] };
+    const now = sides[sides.length - 1];
+    out.push(
+      <div key="split" style={{ position: "absolute", top: 640, left: 64, width: 876, display: "flex", flexDirection: "row-reverse", gap: 24, direction: "rtl" }}>
+        {[0, 1].map((side) => {
+          const x = sides.find((z) => z.side === side);
+          if (!x) return <div key={side} style={{ flex: 1 }} />;
+          const k = interpolate(t - x.at, [-0.06, 0.2], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
+          const body = b.legend?.[side]?.text;
+          const on = x === now;
+          return (
+            <div key={side} style={{ flex: 1, background: "rgba(13,19,34,0.86)", border: `4px solid ${x.color}`, borderRadius: 22, padding: "16px 22px", fontFamily: VAZIR, opacity: k * (on ? 1 : 0.72), transform: `translateY(${(1 - k) * 40}px) scale(${on ? 1 : 0.96})` }}>
+              <div style={{ fontWeight: 800, fontSize: 56, color: x.color, lineHeight: 1.2 }}>{x.text}</div>
+              {body ? <div style={{ fontWeight: 700, fontSize: 36, color: ROOM.paper, lineHeight: 1.35, marginTop: 6 }}>{body}</div> : null}
+            </div>
+          );
+        })}
+      </div>,
+    );
+  }
+  for (const x of all) {
+    const next = all.find((z) => z.beat === x.beat && z.at > x.at + 0.05);
+    const until = Math.min(next ? next.at : endOf(x.beat), endOf(x.beat));
+    const lt = t - x.at;
+    if (lt < -0.1 || t >= until + (x.kind === "number" ? 0.6 : 0)) continue;
+    const kIn = interpolate(lt, [-0.06, 0.22], [0, 1], { ...clamp, easing: Easing.out(Easing.cubic) });
+    const kOut = interpolate(t, [until - 0.15, until], [1, 0], clamp);
+    if (x.kind === "number" && (x.via === "overlay" || (x.pile && x.via === "title"))) {
+      const v = x.value ?? 0;
+      const kc = interpolate(lt, [0, x.year ? 0.01 : 1.2], [0, 1], { ...clamp, easing: Easing.bezier(0.16, 1, 0.3, 1) });
+      const shown = x.year ? x.text : x.text.replace(faNumber(v, x.decimals ?? 0), faNumber(v * kc, x.decimals ?? 0));
+      const n = x.pile ? Math.min(2000, Math.round(v)) : 0;
+      const cols = n ? Math.ceil(Math.sqrt(n * 1.6)) : 0;
+      const rows = n ? Math.ceil(n / cols) : 0;
+      const pitch = n ? Math.min(40, 860 / cols, 560 / rows) : 0;
+      const lit = Math.floor(n * kc);
+      // «نابود شد»: the counted mines flash red and go out, row by row from the top, over 1.2 s
+      const goneOf = (i: number) => (x.clearAt === undefined ? 0 : interpolate(t - x.clearAt - (Math.floor(i / Math.max(1, cols)) / Math.max(1, rows)) * 1.0, [0, 0.25], [0, 1], clamp));
+      const plateK = x.clearAt === undefined ? 1 : interpolate(t - x.clearAt, [1.0, 1.4], [1, 0], clamp);
+      // hold-motion (r4): from the moment the count ends a sweep runs once, right to left (the reading way), and reaches the
+      // last column on «پیدا» (at least 0.9 s); each mine lights amber and grows as the front passes it
+      const countEnd = x.at + COUNT_S;
+      const sweepEnd = Math.max(countEnd + 0.9, x.foundAt ?? 0);
+      const front = x.hold ? interpolate(t, [countEnd, sweepEnd], [0, 1], { ...clamp, easing: Easing.bezier(0.37, 0, 0.63, 1) }) : 0;
+      const swept = (i: number) => (x.hold ? interpolate(front * 1.15 - (1 - (i % Math.max(1, cols)) / Math.max(1, cols)), [0, 0.15], [0, 1], clamp) : 0);
+      // and the camera drifts over the field: a 7 % push and a 16 px slide, never at rest until the field clears
+      const driftK = x.hold ? interpolate(t, [countEnd - 0.3, (x.clearAt ?? sweepEnd) + 1.2], [0, 1], { ...clamp, easing: Easing.bezier(0.37, 0, 0.63, 1) }) : 0;
+      const fieldY = 770 + (rows * pitch) / 2;
+      const drift = `translate(${540 + 16 * Math.sin(driftK * Math.PI)} ${fieldY}) scale(${1 + 0.07 * driftK}) translate(-540 ${-fieldY})`;
+      out.push(
+        <div key={`n${x.word}`} style={{ position: "absolute", inset: 0, opacity: kIn * kOut }}>
+          {n ? (
+            <svg width={1080} height={1920} style={{ position: "absolute", inset: 0 }}>
+              <rect x={1080 / 2 - (cols * pitch) / 2 - 24} y={770 - 24} width={cols * pitch + 48} height={rows * pitch + 48} rx={24} fill="rgba(13,19,34,0.72)" opacity={plateK} />
+              <g transform={drift}>
+              {Array.from({ length: lit }, (_, i) => {
+                const g = goneOf(i);
+                if (g >= 1) return null;
+                return (
+                  <g key={i} opacity={1 - g} transform={`translate(${1080 / 2 - (cols * pitch) / 2 + (i % cols) * pitch + pitch / 2} ${770 + Math.floor(i / cols) * pitch + pitch / 2}) scale(${1 + g * 0.8 + swept(i) * 0.35})`}>
+                    {/* a light token (a mine seen from above: body and four horns), big enough to fill the field: the count, the sweep and the clearing are seen at phone size */}
+                    <PileMine r={pitch * 0.36} fill={g > 0 ? ROOM.hit : swept(i) > 0.3 ? ROOM.amber : "#d6dbe4"} />
+                  </g>
+                );
+              })}
+              </g>
+            </svg>
+          ) : null}
+          {x.via === "overlay" ? <div style={{ position: "absolute", top: 600, left: 64, width: 876, direction: "rtl", textAlign: "right", fontFamily: VAZIR, fontWeight: 800, fontSize: 104, color: ROOM.amber, lineHeight: 1.1, textShadow: "0 0 40px rgba(255,176,32,0.35), 0 4px 18px rgba(0,0,0,0.6)", transform: `scale(${0.9 + 0.1 * kIn})`, transformOrigin: "right center" }}>
+            {shown}
+          </div> : null}
+        </div>,
+      );
+    } else if (x.kind === "place" && !plateOn && x.lon !== undefined && x.lat !== undefined) {
+      const at = view.at(x.lon, x.lat);
+      if (!at || at[0] < 40 || at[0] > 1040 || at[1] < 600 || at[1] > 1340) continue;
+      const ring = (lt * fps) % 36;
+      const named = x.mark !== undefined;
+      out.push(
+        <svg key={`p${x.word}`} width={1080} height={1920} style={{ position: "absolute", inset: 0, opacity: kIn * kOut }}>
+          <circle cx={at[0]} cy={at[1]} r={22 + ring * 2.2} fill="none" stroke={ROOM.amber} strokeWidth={5} opacity={1 - ring / 36} />
+          <circle cx={at[0]} cy={at[1]} r={16} fill={ROOM.amber} stroke={ROOM.bg} strokeWidth={4} />
+          {named ? null : (
+            <g transform={`translate(${Math.min(880, Math.max(200, at[0]))} ${at[1] - 58})`}>
+              <rect x={-textWidth(x.text, 46) / 2 - 22} y={-40} width={textWidth(x.text, 46) + 44} height={60} rx={30} fill="rgba(13,19,34,0.86)" stroke={ROOM.amber} strokeWidth={3} />
+              <text x={0} y={4} textAnchor="middle" direction="rtl" fontFamily={VAZIR} fontWeight={800} fontSize={46} fill={ROOM.paper}>{x.text}</text>
+            </g>
+          )}
+        </svg>,
+      );
+    } else if ((x.kind === "object" && (x.via === "overlay" || (x.via === "mark" && plateOn))) || (x.kind === "card" && x.via === "overlay" && x.text)) {
+      const g = glyphOf(x.object, 64);
+      out.push(
+        <div key={`o${x.word}`} style={{ position: "absolute", top: 640, right: 140, direction: "rtl", display: "flex", alignItems: "center", gap: 16, background: "rgba(13,19,34,0.84)", border: `3px solid ${ROOM.amber}`, borderRadius: 999, padding: "8px 28px", fontFamily: VAZIR, fontWeight: 800, fontSize: 52, color: ROOM.paper, opacity: kIn * kOut, transform: `translateY(${(1 - kIn) * 30}px)` }}>
+          {g ? <svg width={84} height={64} viewBox="-42 -32 84 64" style={{ overflow: "visible" }}>{g}</svg> : null}
+          <span>{x.kind === "card" ? `${x.text}؟` : x.text}</span>
+        </div>,
+      );
+    }
+  }
+  return <>{out}</>;
 };
 
 /**
@@ -1595,6 +1824,15 @@ export const Reel: React.FC<Props> = (p) => {
   // upgrade-1204: the AI plates and whether one is on screen now (the AI chip goes with it, the map's legend waits)
   const runs = React.useMemo(() => plateRuns(p, sb), [p, sb]);
   const plateOn = runs.some((r) => f >= r.from && f < r.from + r.len);
+  // narration-1211: the subtitles are the whole narration (the legend's words wait: its discs and the beat cards speak)
+  const subs = React.useMemo(() => sb.subs ?? subtitlePages(sb, p), [sb, p]);
+  const narrated = sb.voice.length > 0;
+  const intents = sb.intents ?? [];
+  const sayNow = (pred: (x: Intent) => boolean) => intents.filter((x) => x.beat === shot.beat && pred(x) && f >= Math.round(x.at * fps) - 2).pop();
+  const titleLit = sayNow((x) => x.via === "title");
+  const numberSaid = beat.kind === "number" ? intents.find((x) => x.beat === shot.beat && x.via === "beat" && x.kind === "number") : undefined;
+  const pollWords = beat.kind === "poll" ? sb.words.filter((w) => w.cue === beat.cue) : [];
+  const optAt = beat.kind === "poll" ? beat.options.map((o) => { const w = pollWords.find((z) => norm(z.text) === norm(o.title.split(/\s+/)[0])); return w ? Math.round(w.at * fps) - beatStart - 2 : undefined; }) : undefined;
   const seal = !inLoop && beat.kind === "poll" ? acts.find((a) => a.beat === shot.beat && a.prop === "seal") : undefined;
   return (
     <AbsoluteFill style={{ background: `radial-gradient(120% 75% at 50% 42%, ${ROOM.bg2} 0%, ${ROOM.bg} 62%, ${ROOM.edge} 100%)` }}>
@@ -1617,17 +1855,17 @@ export const Reel: React.FC<Props> = (p) => {
       <div style={{ position: "absolute", left: 0, top: 0, width: 1080, height: 640, background: "linear-gradient(180deg, rgba(22,32,50,0.94) 0%, rgba(22,32,50,0.72) 55%, rgba(22,32,50,0) 100%)" }} />
       <div style={{ position: "absolute", left: 0, top: 1330, width: 1080, height: 590, background: "linear-gradient(0deg, rgba(22,32,50,0.95) 0%, rgba(22,32,50,0.75) 60%, rgba(22,32,50,0) 100%)" }} />
       {plateOn ? <AiChip k={1} /> : null}
-      {lb && !plateOn ? <LegendPanel items={legendItems} tOf={discT} hitOf={discHit} focus={focusOn} /> : null}
+      {lb && !plateOn && !narrated ? <LegendPanel items={legendItems} tOf={discT} hitOf={discHit} focus={focusOn} /> : null}
       {flash > 0 && !plateOn ? <div style={{ position: "absolute", inset: 0, boxShadow: `inset 0 0 ${160 + 120 * flash}px rgba(255,77,64,${0.55 * flash})` }} /> : null}
       {!inLoop && beat.kind === "flags" ? <FlagsOnMap b={beat} local={beatLocal} look={look} f={f} /> : null}
       {/* the picture of this shot, over the dimmed map */}
       <div style={push}>
       {!inLoop && beat.kind === "chart" && !beat.chart.place ? <Chart chart={beat.chart} k={interpolate(beatLocal, [6, Math.max(20, sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + s.dur, 0) * fps * 0.72)], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) })} f={f} showSource={shot.view >= 1} /> : null}
       {propId && propId !== "seal" && (beat.kind !== "gauge" || inLoop) ? <PropSlot id={propId} kind={inLoop ? "hook" : beat.kind} acts={propActs} f={f} opacity={inLoop ? loopK : 1} /> : null}
-      {!inLoop && beat.kind === "number" ? <NumberPic b={beat} local={beatLocal} view={shot.view} withProp={Boolean(propId)} onPlate={Boolean(beat.plate)} /> : null}
+      {!inLoop && beat.kind === "number" ? <NumberPic b={beat} local={beatLocal} view={shot.view} withProp={Boolean(propId)} onPlate={plateOn} countAt={numberSaid ? Math.max(0, Math.round(numberSaid.at * fps) - beatStart - 2) : 0} /> : null}
       {!inLoop && beat.kind === "road" ? <RoadPic b={beat} local={beatLocal} view={roadOnMap ? Math.max(1, shot.view) : shot.view} f={f} aiLabel={p.ai_label} onMap={roadOnMap} bigProp={Boolean(propId)} /> : null}
       {!inLoop && beat.kind === "flags" && !lookFlags ? <FlagsPic b={beat} local={beatLocal} /> : null}
-      {!inLoop && beat.kind === "poll" ? <PollPic b={beat} local={beatLocal} view={shot.view} f={f} badge={p.badge} len={sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + Math.round(s.dur * fps), 0)} /> : null}
+      {!inLoop && beat.kind === "poll" ? <PollPic b={beat} local={beatLocal} view={shot.view} f={f} badge={p.badge} len={sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + Math.round(s.dur * fps), 0)} optAt={optAt} /> : null}
       {!inLoop && beat.kind === "demand" ? <DemandPic b={beat} local={beatLocal} view={shot.view} color={demandColor} /> : null}
       </div>
       {/* the pictures that stand on the map itself, outside the push (round 3) */}
@@ -1644,8 +1882,9 @@ export const Reel: React.FC<Props> = (p) => {
         </div>
       ) : null}
       {!inLoop && beat.kind === "chart" && beat.chart.place ? <PriceTag chart={beat.chart} k={interpolate(beatLocal, [6, Math.max(20, sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + s.dur, 0) * fps * 0.6)], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) })} f={f} look={look} /> : null}
-      {!inLoop && beat.kind === "map" ? <Source text={shot.text.source ?? beat.source} k={rise(beatLocal, Math.max(10, arrive0), 10)} top={lb && !plateOn ? LEGEND_SOURCE_TOP : undefined} /> : null}
-      {!inLoop ? <Header s={shot} local={local} big={shot.beat === 0} arrive={arrive} again={first !== shot && first?.text.header === shot.text.header} color={shot.picture.layer === "poll" ? ROOM.amber : shot.beat === 0 ? ROOM.paper : color} /> : null}
+      {!inLoop && beat.kind === "map" ? <Source text={shot.text.source ?? beat.source} k={rise(beatLocal, Math.max(10, arrive0), 10)} top={lb && !plateOn && !narrated ? LEGEND_SOURCE_TOP : undefined} /> : null}
+      {!inLoop ? <IntentLayer p={p} sb={sb} f={f} look={look} plateOn={plateOn} /> : null}
+      {!inLoop ? <Header s={shot} local={local} big={shot.beat === 0} arrive={arrive} again={first !== shot && first?.text.header === shot.text.header} color={shot.picture.layer === "poll" ? ROOM.amber : shot.beat === 0 ? ROOM.paper : color} lit={titleLit ? { text: titleLit.text.replace(/^\S+\s+(?=[۰-۹])/, "").split(" ")[0], t: f - Math.round(titleLit.at * fps), value: titleLit.value, decimals: titleLit.decimals, year: titleLit.year } : undefined} /> : null}
       {/* the loop: the first picture's words come back */}
       {inLoop ? (
         <div style={{ opacity: loopK }}>
@@ -1655,7 +1894,8 @@ export const Reel: React.FC<Props> = (p) => {
       <Hud p={p} f={f} active={inLoop ? -1 : roadsShown.findIndex((r) => beat.kind === "road" && beat.road.key === r.key)} roads={roadsShown} after={!inLoop && (beat.kind === "poll" || beat.kind === "gauge")} ai={!inLoop && beat.kind === "road" ? p.ai_label : undefined} />
       {/* the poll writes its own options and the badge sits where the caption would: no caption there */}
       {/* upgrade-1204 (u6: a legend beat on a plate showed neither its legend nor a caption for 9 s): over a plate the caption is back */}
-      {!inLoop && sb.voice.length > 0 && beat.kind !== "poll" && (plateOn || (!lb && !marks.some((x) => x.own && x.t >= 0 && x.m.kind === "callout"))) ? <Caption sb={sb} f={f} /> : null}
+      {/* narration-1211: every narrated word, on every beat (the poll's line stands between its question and its options) */}
+      {!inLoop && narrated ? <Subtitles pages={subs} f={f} fps={fps} top={beat.kind === "poll" ? SUB_POLL_TOP : SUB_BOX.top} /> : null}
       {sb.voice.map((v, i) => (
         <Sequence key={i} from={v.from} durationInFrames={v.frames + 6} layout="none">
           <Audio src={staticFile(v.file)} />
@@ -1678,6 +1918,15 @@ export const Reel: React.FC<Props> = (p) => {
  * tail, run so that the last frame of the film is the clip frame just before frame 0's (the loop lands on the first picture).
  */
 export type PlateRun = { beat: number; from: number; len: number; clipAt: number; rate: number; src: string; loop: boolean; /** px the picture is raised (its hero clear of the source line and captions) */ shift?: number; /** under the poll the clip is the room, not the subject: darkened */ dim?: boolean };
+const windowsCache = new WeakMap<Storyboard, Map<number, [number, number][]>>();
+const windowsOf = (p: ReelContent, sb: Storyboard) => {
+  let w = windowsCache.get(sb);
+  if (!w) {
+    w = plateWindows(p, sb, sb.intents ?? []);
+    windowsCache.set(sb, w);
+  }
+  return w;
+};
 export function plateRuns(p: ReelContent, sb: Storyboard): PlateRun[] {
   const out: PlateRun[] = [];
   const fps = sb.fps;
@@ -1689,6 +1938,18 @@ export function plateRuns(p: ReelContent, sb: Storyboard): PlateRun[] {
     const last = shots[shots.length - 1];
     const end = Math.min(Math.round((last.start + last.dur) * fps), sb.total - LOOP);
     const rate = Math.min(1.25, Math.max(0.75, b.plate.rate ?? 1));
+    // narration-1211 (Ali: «انگار همه‌اش یک ویدیو است»): a plate plays only while the narrator speaks of the thing it shows
+    // (narration.ts plateWindows); a place, a count or two sides are the map's, so the beat cuts back to it on that word
+    const wins = sb.intents ? windowsOf(p, sb).get(bi) : undefined;
+    const clean = Math.round((((b.plate.until ?? 8) - (b.plate.from ?? 0)) / rate) * fps);
+    if (wins) {
+      for (const [ws, we] of wins) {
+        const wa = Math.max(a, Math.round(ws * fps));
+        const wl = Math.min(Math.round(we * fps), end) - wa;
+        if (wl > 0) out.push({ beat: bi, from: wa, len: Math.min(wl, clean), clipAt: b.plate.from ?? 0, rate, src: b.plate.src, loop: false, shift: b.plate.shift ?? 0 });
+      }
+      return;
+    }
     if (end > a) out.push({ beat: bi, from: a, len: end - a, clipAt: b.plate.from ?? 0, rate, src: b.plate.src, loop: false, shift: b.plate.shift ?? 0 });
   });
   const h = p.beats[0]?.plate;

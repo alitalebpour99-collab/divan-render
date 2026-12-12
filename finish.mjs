@@ -4,7 +4,7 @@ import fs from "node:fs";
 
 /**
  * The last step of a Reel, as Iforia does it: one loudness for every video
- * (−14 LUFS, true peak at or below −1 dBTP, what short-video apps play at; level() below), then a check
+ * (−16 LUFS, true peak at or below −1.5 dBTP, what short-video apps play at; level() below), then a check
  * that the file is as long as its composition and has sound. Needs ffmpeg on
  * the machine (the workflows install it); without it the video is handed back
  * as rendered. A check that fails throws, so the render counts as failed and is
@@ -32,9 +32,10 @@ export function finish(file, seconds) {
 }
 
 
-/** The loudness every Reel is made to: −14 LUFS integrated, the true peak at −1 dBTP or lower, measured on the encoded file. */
-// upgrade-1204: true peak at −1.5 dBTP (audit: −1.0/−1.4 sat at the limit). The −14 vs −16 LUFS choice waits on the owner.
-export const TARGET = { lufs: -14, tolerance: 1, tp: -1.5 };
+/** The loudness every Reel is made to: −16 LUFS integrated, the true peak at −1.5 dBTP or lower, measured on the encoded file. */
+// upgrade-1204: true peak at −1.5 dBTP (audit: −1.0/−1.4 sat at the limit).
+// narration-1211 (coordinator, 11 Dec): the Divan page rule is −16 LUFS (narrated, map-table news page), not −14.
+export const TARGET = { lufs: -16, tolerance: 1, tp: -1.5 };
 
 /** Integrated loudness and true peak of a file's sound, as ffmpeg's ebur128 measures them. */
 export function loudness(file) {

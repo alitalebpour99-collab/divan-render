@@ -100,7 +100,7 @@ export type Plate = {
 };
 
 /** A beat: one narrator line and what shows it. The director cuts every beat into shots of 1 to 2 seconds. */
-export type Beat = BeatBody & { plate?: Plate };
+export type Beat = BeatBody & { plate?: Plate; /** narration-1211: the writer's own visual intents for words of the line (narration.ts) */ visuals?: import("./narration").Visual[] };
 type BeatBody =
   | { kind: "hook"; cue: string; say?: string; look: Look; title: string; sub?: string; marks?: Mark[]; /** round 8: the words of the numbered places, in a fixed box (legend.ts) */ legend?: { n: number; text: string }[]; region?: string; /** where the first frame looks from: the globe (a dive), across (a pan) or very close; the concept sets it */ from?: Look; opening?: string }
   | { kind: "map"; cue: string; say?: string; look: Look; marks: Mark[]; caption?: string; source?: string; clear?: boolean; /** round 8: the words of the numbered places, in a fixed box (legend.ts) */ legend?: { n: number; text: string }[] }
@@ -179,4 +179,8 @@ export type Storyboard = {
   words: { text: string; at: number; end: number; cue: string }[];
   shots: Shot[];
   checks: { max_static_s: number; max_words_on_screen: number; max_words_per_shot: number; sync_tolerance_s: number; end_after_last_word_s: number };
+  /** narration-1211: every clause's visual beat on its word (narration.ts planIntents), set by Root before drawing */
+  intents?: import("./narration").Intent[];
+  /** narration-1211: the whole narration as phrase pages (narration.ts subtitlePages) */
+  subs?: import("./narration").SubPage[];
 };

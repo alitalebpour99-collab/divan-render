@@ -6,6 +6,7 @@ import type { ReelContent, Storyboard } from "./types";
 import { readFrames, scriptTokens, wordsIn } from "./director";
 import { actProblems, actsOf, isGeographic } from "./acts";
 import { textIssues } from "./textcheck";
+import { faText, hasLatinDigit, narrationProblems, planIntents, subtitlePages, subtitleProblems } from "./narration";
 
 /** How long a Reel may run (owner, 21 Nov 2026): as long as its content needs to be read and understood, within these. */
 // owner, 3 Dec 2026: a Reel runs 30 to 40 s (the director holds a short one's question until 30 s)
@@ -133,6 +134,21 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   const plateBad = plates.filter((b) => !b.plate!.src || !b.plate!.shows || b.kind === "chart" || b.kind === "gauge");
   add("plates", !plateBad.length, plates.length ? `${plates.length} AI plate(s), each with the AI chip; ${plateBad.length} misplaced` : "no AI plate", "ویدیوی هوش مصنوعی جای درستی ندارد");
   add("stage", true, isGeographic(c) ? "map: the topic is a place" : "desk: the topic is not a place, no map", "صحنه");
+  // narration-1211 (Ali, 11 Dec 2026: «ویدیوی دیوان انگار همه‌اش یک ویدیو است و ربط خاصی به حرف راوی ندارد»): every clause
+  // the narrator says has its own visual beat on its word (a place → the camera flies there, a number → it counts, a
+  // thing → it enters, two sides → a split, a question → its card), and no narrated stretch goes 2 s without a new
+  // picture. Judged on the guessed word times before the voice is paid for, and again on the real ones before the render.
+  const plan = planIntents(c, sb);
+  const np = narrationProblems(c, sb, plan);
+  add("narration", !np.length, np.length ? np.slice(0, 4).join("; ") : `${plan.clauses.length} clauses, ${plan.intents.length} visual beats, each on its word`, "جمله‌ای از راوی تصویر خودش را ندارد");
+  // narration-1211 (Ali: «زیرنویس‌ها درست‌تر و کامل‌تر باشند»): the subtitles are the narration, whole: 100 % of the said
+  // words in order, each lit within 80 ms of its word, phrase lines, Persian digits
+  const sp = sb.words.length ? subtitleProblems(c, sb, subtitlePages(sb, c)) : [];
+  add("subtitles", !sp.length, sp.length ? sp.slice(0, 4).join("; ") : `${sb.words.length} words, all shown, drift ≤ 80 ms`, "زیرنویس همهٔ حرف راوی را درست و هم‌زمان نشان نمی‌دهد");
+  // narration-1211: Persian digits on every word the Reel draws (the renderer converts the content: narration.ts faContent)
+  const drawn = [...texts, ...c.beats.flatMap((b) => [...((b as { legend?: { text: string }[] }).legend ?? []).map((x) => x.text), (b as { source?: string }).source ?? ""])];
+  const latinDigits = drawn.filter((x) => hasLatinDigit(faText(x)));
+  add("digits", !latinDigits.length, latinDigits.length ? `Latin digits in: ${latinDigits.slice(0, 3).join(" | ")}` : "Persian digits on every word on screen", "روی صفحه عدد لاتین آمده است");
   if (c.convention === "actors") {
     const roadColours = c.beats.some((b) => b.kind === "road" && ["#ff5a4e", "#3da5ff", "#2ed3a0"].includes(b.road.color));
     add("convention", !roadColours, "colours belong to the actors", "رنگ راه‌ها و رنگ بازیگرها با هم آمده است");

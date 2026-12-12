@@ -19,7 +19,7 @@
 //   persian      no «·» and no «|» beside Persian
 //   badge        the channel badge: in the bottom safe area, never in the middle, 1.5 to 2.5 s, at the close, gone before the loop
 //   sound-fx     at most two effects in any second
-//   loudness     −14 LUFS within 1 LU, true peak −1 dBTP or lower (measured)
+//   loudness     −16 LUFS within 1 LU (Divan rule), true peak −1.5 dBTP or lower (measured)
 //   dark         near-black pixels 35 % or less (measured)
 //   cover        the tile shows three or four big words
 //   text-frame   no row of letters touches the outer 12 px of the frame for 0.5 s or more (measured, text-bounds-check.mjs)

@@ -264,3 +264,56 @@ something is gone for 1 to 30 frames and back.
   below their beat's words (`PROP_WINDOW_TOP`), the letters stand on discs inside the numerals (`KEY_R`). The real voice
   reads ~10 letters a second, not the 13 that `guessWords` assumes (the desk sample runs ~46 s voiced); a pause in the
   voice left a cut mid-silence and failed `sync` (`cutBeat` now looks 20 frames wide). Both writers now get the length.
+- **One constant set: the map table (owner on revived-v3, 12 Dec 2026: «transition kheili sari mishan, bazan rabti
+  nadaran, constant hefz beshe, enghad ja b ja nashe»).** Permanent rule for every Divan Reel:
+  1. *One base set per video, the map table.* Every beat happens on or over it: the camera crosses it, pushes in,
+     overlays rise from it, the strait and the ships sit on it. Only the hook plays its AI plate (the same table at eye
+     level); the camera pushes on through it into the map at the hook's end and pulls back out into it for the close
+     (`PUSH_THROUGH`, 14 frames): the one excursion, both moves, never a cut. No AI plate after the hook
+     (`narration.ts` plate routing, `Reel.tsx plateRuns`). No whole-frame red flash on a hit (the "red card").
+  2. *Shots of 2.5–4 s* (director `MIN_SHOT` 75, `MAX_SHOT` 120; a 4–5 s beat is one shot; was 1–2 s). At most one hard
+     cut per 6 s; a change of look (plate ↔ table) only by a motivated move. A beat with no place of its own stays on the
+     last place and pushes in slowly («پاک‌سازی آن منطقه»), never pulls back to a new region.
+  3. *Relatedness gate* (`relatedProblems`, check `related`): every beat shares a thing, a place or a number with the one
+     before, or stands within its view of the table; two unrelated beats are refused on the draft, before any spend
+     (`tests/constant1212.test.mjs`; the old table3 sample is refused for Iran → Beijing/Moscow).
+  4. *Energy inside the shot, not from cuts.* The 1.5–2 s beat comes from marks landing one group at a time on their
+     words inside the shot (`landsOf`, `Shot.lands`), counters, highlights and object animation; a stretch over 2 s with
+     no change fails `narration` unless a hold-motion covers it: the pile's sweep and drift, months elapsing on a time
+     bar for a span of time said («چهار ماه و نیم طول کشید», `hold: "elapse"`), a tanker sailing a route said clear
+     (`hold: "sail"`), the hook's moving plate. Checks `shots` and `shot-length` hold the rest. The site's writer and
+     judge prompts carry the rule (`lib/agents/maps.ts` «One table», `lib/social/judge.ts` motion).
+
+## Map-table holds need event motion, not only camera drift (12 Dec 2026, constant-set r2/r3)
+- Measured with a map-only probe in the held gate's own measure (36×64 grey, 2 s apart): on Divan's dark, low-contrast
+  table a drift alone stays under the 0.02 bar (12 % orbit + ±10 % zoom: minima 0.006–0.023; a 15 %/2 s pan: 0.018).
+  Faster pans would break «enghad ja b ja nashe».
+- So every narrated visual beat on the table also lights the table where it happens (Reel.tsx EventGlow: a soft pool
+  that swells from the place, thing or claim over 2 s, red for a hit, the actor's colour for a side), under the marks.
+- Never loosen the held gate for this; keep the coast in frame (water.ts coastLook) so the drift has an edge to move.
+
+## Thin rings do not move the held gate; travel and wide bands do (constant-set-1212 r5, 13 Dec)
+- Measured with sharp at the gate's 36×64 grey: a 6 px gold ring pulse adds 0.001 to the 2 s diff, a 14 px one 0.004. The
+  gate needs 0.02. Only changes coherent over ~30 px blocks count: a camera that travels, a wide band, a large fill.
+- r5 gives the dark table its motion from the narrated things instead of light pools: each map/number beat travels one way
+  (DRIFT 0.08 of the span a second, along its lane or its sailing ship's way, else down the Gulf coast; one way only, a
+  turn-back is where two frames 2 s apart meet), Iran's gold fill at 0.5 (more land/sea contrast for the travel to move),
+  a sonar-ping band (50→18 px) on each narrated event, the mine burst on «خورد», a tanker on every lane on «مسیرهای».
+- The 720p phone copy can hold where the 1080p file passes (r4: 13.5–15.6 s on the phone copy only): the downscale and
+  the second encode soften the picture, so a stretch at 0.021 on the full file reads 0.019. Aim for margin (≥0.025 in the
+  probe) and run static-check on phone.mp4 as well as video.mp4 before scoring.
+- r6: a map look keeps 30 % land (COAST_MIN 0.3; the r5 tanker beat sat at 13–18 % and held over bare sea); lane tankers
+  are MapObject ships fading under callouts; one sonar ring at a time (each ends before the next word's ring).
+- r7 debug: the r5/r6 travel did reach the render (checked by running Reel.tsx under Node with a remotion stub: frame
+  180→300 pans over half the frame); it was only too weak. Measured on r6's file, the 2 s diff sat at 0.017–0.026 on
+  the tanker and routes beats because the header, captions and scrims are a third of the frame and never move. DRIFT
+  0.08 → 0.11. Probe the real render (dv/dif.mjs-style, full frame and the map band) before trusting a synthetic probe.
+- r8: in grey (what the held gate sees) the shelf #1d3557 and the land #2a3649 were the same tone (≈50 of 255), so a
+  20 % pan read as nothing. The shelf is now #13274a with soft lighter shoals (#3a62a0) on a 0.5° earth grid, current
+  lines and glints (detail.tsx SeaTexture); measured locally on the real MapStage (Node + remotion stub): +0.023–0.029
+  on the 2 s diff. And the routes beat sweeps its claimed lanes gold on the claim's last word («می‌داند»).
+- r8 accuracy (Ali, 13 Dec): close views (span < 12) draw the geoBoundaries ADM0 shapes (already in data/, unused
+  until now) over the 1:50m land, with their borders and Iran's fill, so Larak, Hormuz island, Hengam, Abu Musa, Kish,
+  Kharg and Sirri are land; the Tunbs and Farsi island are drawn as islets of their size. tests/coast1213.test.mjs pins
+  Bandar Abbas, Qeshm, Khasab and Fujairah (≤8 px at a 2° close-up: Natural Earth's own 1:10m is 7 px off at Bandar
+  Abbas). A true Natural Earth 1:10m land file is not in the repo; fetching it needs a yes.

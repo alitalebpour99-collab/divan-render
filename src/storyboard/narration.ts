@@ -45,7 +45,10 @@ export type Intent = {
   /** narration-1211 r4: how a beat that covers the art zone keeps moving after its own animation ends and before the next
    *  word-anchored beat (a held picture otherwise): "sweep-drift" = a one-way sweep from the count's end to «پیدا»
    *  plus a slow camera push and drift over the field */
-  hold?: "sweep-drift";
+  hold?: "sweep-drift" | "elapse" | "sail";
+  /** constant-set-1212: seconds until which this beat's own motion keeps the shot changing (a hold-motion: the sweep
+   *  and drift over a pile, months elapsing on a time bar, a ship sailing a route), so no cut is needed to keep the beat */
+  holdUntil?: number;
   object?: string;
   side?: number;
   color?: string;
@@ -222,6 +225,8 @@ const OBJECTS: { re: RegExp; id: string; plate: RegExp }[] = [
   { re: /^(پالایشگاه|کارخانه)/, id: "factory", plate: /refinery|factory/i },
   { re: /^(کانتینر|بار)$/, id: "container", plate: /container/i },
   { re: /^(اسکورت|محافظ)/, id: "shield", plate: /escort|shield/i },
+  // video-1222: a blockade at sea is ships across a lane
+  { re: /^(محاصره|محاصرهٔ)/, id: "tanker", plate: /blockade|tanker|ship/i },
   // a route said: its lane draws on the map (or a ship sails it on a plate of the strait)
   { re: /^(مسیر|مسیرهای|آبراه|کریدور|راهآبی)/, id: "lane", plate: /strait|lane|route|channel/i },
 ];
@@ -262,7 +267,9 @@ export function planIntents(c: ReelContent, sb: Pick<Storyboard, "words">): { cl
     const marks: Mark[] = b.kind === "hook" ? (b.marks ?? []) : b.kind === "map" || b.kind === "demand" || b.kind === "road" ? (b.marks ?? []) : [];
     const look = lookOf(b);
     const title = faText(b.kind === "hook" ? b.title : b.kind === "map" ? (b.caption ?? "") : "");
-    const plate = b.plate?.shows ?? "";
+    // constant-set-1212: one constant set per Reel, the map table. Only the hook plays its AI plate (the table seen at eye
+    // level, frame 0, and again for the loop); every later beat happens on the map, its things are marks or overlays.
+    const plate = b.kind === "hook" ? (b.plate?.shows ?? "") : "";
     const add = (k: number, x: Omit<Intent, "beat" | "cue" | "clause" | "word" | "at">) => intents.push({ beat: cl.beat, cue: cl.cue, clause: cl.n, word: cl.from + k, at: sb.words[cl.from + k].at, ...x });
     const used = new Set<number>();
     // the writer's own intents first
@@ -292,7 +299,10 @@ export function planIntents(c: ReelContent, sb: Pick<Storyboard, "words">): { cl
         const via: IntentVia = b.kind === "number" ? "beat" : inTitle ? "title" : "overlay";
         const gone = words.findIndex((x, q) => q > k && /^(نابود|منهدم|خنثی|پاکسازی|جمع‌آوری|جمعآوری)/.test(norm(x)));
         const found = words.findIndex((x, q) => q > k && /^(پیدا|کشف|شناسایی|ردیابی)/.test(norm(x)));
-        add(k, { kind: "number", via, text, value: year ? yearV : num.value, decimals: year ? 0 : num.decimals, year, ...(pileOf && !year && num.value >= 10 ? { pile: ICON_OF[pileOf.id] ?? pileOf.id, ...(gone >= 0 ? { clearAt: sb.words[cl.from + gone].at } : {}), ...(found >= 0 ? { foundAt: sb.words[cl.from + found].at } : {}), hold: "sweep-drift" as const } : {}) });
+        // constant-set-1212: a span of time said («چهار ماه و نیم طول کشید») elapses on a time bar while the clause goes on
+        const timeUnit = !year && /^(ماه|سال|روز|هفته|ساعت)/.test(norm(unitWord));
+        const clauseEnd = sb.words[cl.from + words.length - 1]?.end;
+        add(k, { kind: "number", via, text, value: year ? yearV : num.value, decimals: year ? 0 : num.decimals, year, ...(timeUnit && clauseEnd !== undefined ? { hold: "elapse" as const, holdUntil: clauseEnd + 0.9 } : {}), ...(pileOf && !year && num.value >= 10 ? { pile: ICON_OF[pileOf.id] ?? pileOf.id, ...(gone >= 0 ? { clearAt: sb.words[cl.from + gone].at } : {}), ...(found >= 0 ? { foundAt: sb.words[cl.from + found].at } : {}), hold: "sweep-drift" as const, holdUntil: (gone >= 0 ? sb.words[cl.from + gone].at : sb.words[cl.from + words.length - 1]?.end ?? 0) + 1.2 } : {}) });
         for (let q = k; q < (num.unitAt ?? num.to - 1) + 1; q += 1) used.add(q);
         k = (num.unitAt ?? num.to - 1);
         continue;
@@ -321,7 +331,11 @@ export function planIntents(c: ReelContent, sb: Pick<Storyboard, "words">): { cl
       if (ob) {
         const mi = marks.findIndex((m) => (m.kind === "object" && (m.id === ob.id || (ob.id === "sweep" && m.id === "mine"))) || (ob.id === "lane" && m.kind === "lane"));
         const via: IntentVia = plate && ob.plate.test(plate) ? "plate" : mi >= 0 ? "mark" : "overlay";
-        add(k, { kind: "object", via, text: words[k].replace(ENDS, ""), object: ICON_OF[ob.id] ?? ob.id, ...(mi >= 0 ? { mark: mi } : {}) });
+        // constant-set-1212: a route said is sailed: a tanker crosses it from the word to the beat's end (meaning: ships pass)
+        const lastOfBeat = sb.words.filter((w) => w.cue === b.cue).pop()?.end;
+        const nextBeatAt = sb.words.find((w) => c.beats.findIndex((z) => z.cue === w.cue) > cl.beat)?.at;
+        const sail = ob.id === "lane" && mi >= 0 && via === "mark" && lastOfBeat !== undefined;
+        add(k, { kind: "object", via, text: words[k].replace(ENDS, ""), object: ICON_OF[ob.id] ?? ob.id, ...(mi >= 0 ? { mark: mi } : {}), ...(sail ? { hold: "sail" as const, holdUntil: Math.max(lastOfBeat! + 1.0, nextBeatAt ?? 0) } : {}) });
         used.add(k);
         continue;
       }
@@ -338,8 +352,55 @@ export function planIntents(c: ReelContent, sb: Pick<Storyboard, "words">): { cl
       const free = marks.findIndex((m, i) => m.kind !== "fill" && m.kind !== "hatch" && !intents.some((x) => x.beat === cl.beat && x.mark === i));
       if (cl.n === 0 && b.kind !== "hook" && b.kind !== "map") add(0, { kind: "card", via: b.kind === "poll" ? "poll" : "beat", text: "" });
       else if (/[؟?]$/.test(words[words.length - 1] ?? "") && key) add(keyAt, { kind: "card", via: "overlay", text: key });
-      else if (free >= 0 && !b.plate) add(keyAt, { kind: "object", via: "mark", text: key ?? "", mark: free });
+      else if (free >= 0 && !(b.kind === "hook" && b.plate)) add(keyAt, { kind: "object", via: "mark", text: key ?? "", mark: free });
     }
+  }
+  // video-1222 (constant-set shots of 2.5-4 s; Reel 210 sim: «no new picture for 3.9 s»): energy comes from motion inside
+  // the shot (ahura-divan-style §5a.4). Wherever the narration runs over 2 s between two new pictures (an intent or a cut),
+  // the key word nearest the middle of that stretch brings the next of: an unclaimed mark of its beat (the map's own
+  // answer), the thing named, drawn as its chip. Nothing is invented: a
+  // stretch with no key word and no mark stays, and the narration check refuses it.
+  const shotStarts = ((sb as Partial<Storyboard>).shots ?? []).map((x) => x.start);
+  // video-1222: a view that comes inside a shot (director viewAt: a road's cost, a figure's line) is that clause's picture
+  for (const sh of (sb as Partial<Storyboard>).shots ?? []) {
+    for (const t of sh.viewAt ?? []) {
+      const j = sb.words.findIndex((w) => Math.abs(w.at - t) < 0.02);
+      const cl = j >= 0 ? clauses.find((x) => j >= x.from && x.to > j) : undefined;
+      if (cl && !intents.some((x) => x.word === j)) intents.push({ beat: cl.beat, cue: cl.cue, clause: cl.n, word: j, at: t, kind: "card", via: "beat", text: "" });
+    }
+  }
+  const firstAt = sb.words[0]?.at ?? 0;
+  const lastAt = sb.words[sb.words.length - 1]?.end ?? 0;
+  for (let guard = 0; guard < 40; guard += 1) {
+    const changes = [...intents.map((x) => x.at), ...shotStarts].sort((p, q) => p - q);
+    let filled = false;
+    for (let i = 1; i < changes.length && !filled; i += 1) {
+      const lo = changes[i - 1];
+      const hi = changes[i];
+      if (hi - lo <= 2.0 || hi <= firstAt || lo >= lastAt) continue;
+      const mid = (lo + hi) / 2;
+      const cand = sb.words
+        .map((w, j) => ({ w, j }))
+        .filter(({ w }) => w.at >= lo + 0.8 && w.at <= hi - 0.6 && !STOP.has(norm(w.text.replace(ENDS, ""))) && norm(w.text.replace(ENDS, "")).length >= 3)
+        .sort((p, q) => Math.abs(p.w.at - mid) - Math.abs(q.w.at - mid));
+      for (const { w, j } of cand) {
+        const cl = clauses.find((x) => j >= x.from && j < x.to);
+        if (!cl) continue;
+        const b = c.beats[cl.beat];
+        if (b.kind === "hook" && b.plate) continue;
+        const marks: Mark[] = b.kind === "hook" ? (b.marks ?? []) : b.kind === "map" || b.kind === "demand" || b.kind === "road" ? (b.marks ?? []) : [];
+        const base = { beat: cl.beat, cue: cl.cue, clause: cl.n, word: j, at: w.at };
+        const text = w.text.replace(ENDS, "");
+        const free = marks.findIndex((m, mi) => m.kind !== "fill" && m.kind !== "hatch" && !intents.some((x) => x.beat === cl.beat && x.mark === mi));
+        const ob = objectOf(w.text);
+        if (free >= 0) intents.push({ ...base, kind: "object", via: "mark", text, mark: free });
+        else if (ob && !intents.some((x) => x.beat === cl.beat && x.kind === "object" && x.via === "overlay")) intents.push({ ...base, kind: "object", via: "overlay", text, object: ICON_OF[ob.id] ?? ob.id });
+        else continue;
+        filled = true;
+        break;
+      }
+    }
+    if (!filled) break;
   }
   intents.sort((a, z) => a.at - z.at);
   return { clauses, intents };
@@ -349,7 +410,7 @@ export function planIntents(c: ReelContent, sb: Pick<Storyboard, "words">): { cl
 export function plateWindows(c: ReelContent, sb: Pick<Storyboard, "words" | "shots">, intents: Intent[]): Map<number, [number, number][]> {
   const out = new Map<number, [number, number][]>();
   c.beats.forEach((b, bi) => {
-    if (!b.plate) return;
+    if (!b.plate || b.kind !== "hook") return;
     const shots = sb.shots.filter((s) => s.beat === bi);
     if (!shots.length) return;
     const a = shots[0].start;
@@ -379,7 +440,7 @@ export const COUNT_S = 1.2;
 export const HOLD_GAP = 1.0;
 /** Beats that cover the art zone with their own picture (a counted pile): what stands behind them does not move the frame. */
 export const covers = (x: Intent) => x.kind === "number" && Boolean(x.pile);
-export function narrationProblems(c: ReelContent, sb: Storyboard, plan = planIntents(c, sb)): string[] {
+export function narrationProblems(c: ReelContent, sb: Storyboard, plan = planIntents(c, sb), moves: number[] = []): string[] {
   const out: string[] = [];
   // narration-1211 r4 (render 3 held 18.4-21.4 s on a finished pile): a covering beat that finishes before the next
   // word-anchored beat must carry a hold-motion
@@ -390,13 +451,28 @@ export function narrationProblems(c: ReelContent, sb: Storyboard, plan = planInt
     if (next - done > HOLD_GAP) out.push(`${x.cue} «${x.text}»: finished at ${done.toFixed(1)} s, nothing moves it until ${next.toFixed(1)} s (no hold-motion)`);
   }
   for (const cl of plan.clauses) if (!plan.intents.some((x) => x.beat === cl.beat && x.clause === cl.n)) out.push(`${cl.cue} «${cl.text}»: no visual beat for this clause`);
-  // the new pictures: every intent, every cut
-  const changes = [...plan.intents.map((x) => x.at), ...sb.shots.map((s) => s.start)].sort((a, z) => a - z);
+  // the new pictures: every intent, every camera move (a shot), and (constant-set-1212) the stretches a beat's own motion
+  // fills: a hold-motion, or the hook's AI plate, whose clip moves
+  const changes = [...plan.intents.map((x) => x.at), ...sb.shots.map((s) => s.start), ...sb.shots.flatMap((s) => s.lands ?? []), ...moves].sort((a, z) => a - z);
+  const moving: [number, number][] = plan.intents.filter((x) => x.hold && x.holdUntil !== undefined).map((x) => [x.at, x.holdUntil!]);
+  for (const [, wins] of plateWindows(c, sb, plan.intents)) for (const w of wins) moving.push(w);
+  // a ship that sails, a strike that falls: the object moves through its whole shot
+  for (const s of sb.shots) {
+    const ms = (c.beats[s.beat] as { marks?: Mark[] }).marks ?? [];
+    if (s.marks.some((i) => { const m = ms[i]; return m?.kind === "object" && (m.move === "sail" || m.move === "arc" || m.move === "drop" || m.move === "approach"); })) moving.push([s.start, s.start + s.dur]);
+  }
+  const covered = (a: number, z: number) => moving.some(([m0, m1]) => m0 <= a + 0.05 && m1 >= z - 0.05);
   const first = sb.words[0]?.at ?? 0;
   const last = sb.words[sb.words.length - 1]?.end ?? 0;
+  // video-1222: the stretch measured is the NARRATED part of the gap (the narrator's lines, sb.voice): with 2.5-4 s shots a
+  // beat's silent reading time after its line (a poll read after «کدام؟», a figure after its sentence) used to count as
+  // narration; a picture that holds while nobody speaks is the held-picture gate's (qa.mjs static-check), not this one
+  const spans = sb.voice.map((v) => [v.from / sb.fps, (v.from + v.frames) / sb.fps] as [number, number]);
+  const said = (a: number, z: number) => spans.reduce((n, [v0, v1]) => n + Math.max(0, Math.min(z, v1) - Math.max(a, v0)), 0);
   for (let i = 1; i < changes.length; i += 1) {
     const gap = changes[i] - changes[i - 1];
-    if (changes[i] > first && changes[i - 1] < last && gap > 2.05) out.push(`no new picture for ${gap.toFixed(1)} s from ${changes[i - 1].toFixed(1)} s`);
+    const heard = spans.length ? said(changes[i - 1], changes[i]) : gap;
+    if (changes[i] > first && changes[i - 1] < last && heard > 2.05 && !covered(changes[i - 1], changes[i])) out.push(`no new picture for ${gap.toFixed(1)} s from ${changes[i - 1].toFixed(1)} s (${heard.toFixed(1)} s of it narrated)`);
   }
   return out;
 }
@@ -498,8 +574,10 @@ export function subtitleProblems(c: ReelContent, sb: Storyboard, pages = subtitl
   // every narrated beat's subtitle words are its script's words (harakat and ZWNJ aside)
   for (const b of c.beats) {
     if (!b.say) continue;
-    const said = shown.filter((w) => sb.words[w.j].cue === b.cue).map((w) => norm(w.text)).filter(Boolean).join(" ");
-    const want = b.say.split(/\s+/).map(norm).filter(Boolean).join(" ");
+    // a road's letter is the letter, said by its name or written (video-1222)
+    const letter = (t: string) => (t === norm("جیم") ? norm("ج") : t);
+    const said = shown.filter((w) => sb.words[w.j].cue === b.cue).map((w) => letter(norm(w.text))).filter(Boolean).join(" ");
+    const want = b.say.split(/\s+/).map((t) => letter(norm(t))).filter(Boolean).join(" ");
     if (said && /[0-9۰-۹]/.test(b.say) === false && said !== want) out.push(`${b.cue}: «${said}» ≠ script «${want}»`);
   }
   for (const p of pages) for (const l of p.lines) {
@@ -507,5 +585,165 @@ export function subtitleProblems(c: ReelContent, sb: Storyboard, pages = subtitl
     if (hasLatinDigit(s)) out.push(`Latin digits in «${s}»`);
     if (s.length > SUB_CHARS + 6) out.push(`line too long (${s.length}): «${s}»`);
   }
+  return out;
+}
+
+// ---------- constant set (Ali on revived-v3, 12 Dec 2026: «transition kheili sari mishan, bazan rabti nadaran, constant
+// hefz beshe, enghad ja b ja nashe») ----------
+// One constant base set per Reel, the map table: every beat happens on or over it. The hook's AI plate is the same table
+// at eye level; the camera pushes through it into the map at the hook's end and pulls back into it for the close (the one
+// excursion, both moves, Reel.tsx PUSH_THROUGH). Shots last 2.5-4 s; the 1.5-2 s beat comes from motion inside the shot.
+
+/** Seconds a shot must last (director MIN_SHOT = 75 frames). */
+export const SHOT_MIN_S = 2.5;
+/** At most one hard cut in any window of this many seconds. */
+export const CUT_WINDOW_S = 6;
+/** Which look a beat is seen in: the hook's (and the close's) AI plate of the table, or the table itself. */
+export const setOf = (c: ReelContent, bi: number): "plate" | "table" => {
+  const b = c.beats[bi];
+  const hookPlate = c.beats[0]?.kind === "hook" && Boolean(c.beats[0].plate);
+  return (bi === 0 && hookPlate) || (b?.kind === "poll" && hookPlate) ? "plate" : "table";
+};
+
+/** Shot rules: shots of 2.5 s or more, at most one hard cut per 6 s, the set left once at most (and only by a move). */
+export function shotProblems(c: ReelContent, sb: Pick<Storyboard, "shots" | "fps">): string[] {
+  const out: string[] = [];
+  const shots = sb.shots;
+  shots.forEach((s, i) => {
+    if (s.dur < SHOT_MIN_S - 1 / sb.fps) out.push(`shot ${i + 1} (${c.beats[s.beat]?.cue}) lasts ${s.dur.toFixed(2)} s, under ${SHOT_MIN_S} s`);
+  });
+  // a cut is a change of look between two shots; the hook->table and table->close changes are push-throughs (moves)
+  const cuts: number[] = [];
+  let entries = 0;
+  for (let i = 1; i < shots.length; i += 1) {
+    const a = setOf(c, shots[i - 1].beat), z = setOf(c, shots[i].beat);
+    if (a === z) continue;
+    const pushThrough = (shots[i - 1].beat === 0 && a === "plate") || (c.beats[shots[i].beat]?.kind === "poll" && z === "plate");
+    if (z === "plate") entries += 1;
+    if (!pushThrough) cuts.push(shots[i].start);
+  }
+  if (entries > 1) out.push(`the Reel leaves the map table ${entries} times (once at most, and back by a camera move)`);
+  for (let i = 0; i < cuts.length; i += 1) {
+    const inWin = cuts.filter((t) => t >= cuts[i] && t < cuts[i] + CUT_WINDOW_S).length;
+    if (inWin > 1) { out.push(`${inWin} hard cuts within ${CUT_WINDOW_S} s from ${cuts[i].toFixed(1)} s`); break; }
+  }
+  return out;
+}
+
+/** What a beat is about: its things (a sweep is about mines), its places, its numbers; a beat with no place of its own
+ *  stands on the last place («آن منطقه»), as the director keeps the camera there. */
+export function anchorsOf(c: ReelContent, sb: Pick<Storyboard, "words">, plan = planIntents(c, sb)): Set<string>[] {
+  const out: Set<string>[] = [];
+  let lastPlaces: string[] = [];
+  c.beats.forEach((b, bi) => {
+    const a = new Set<string>();
+    const words = sb.words.filter((w) => w.cue === b.cue).map((w) => w.text);
+    const said = words.length ? words : String(b.say ?? "").split(/\s+/);
+    for (const w of said) {
+      const ob = objectOf(w);
+      if (ob) a.add(`thing:${ob.id === "sweep" ? "mine" : ob.id}`);
+      if (/مین/.test(norm(w))) a.add("thing:mine");
+    }
+    for (const m of b.kind === "map" || b.kind === "hook" ? ((b.marks as Mark[] | undefined) ?? []) : []) {
+      if (m.kind === "object") a.add(`thing:${String(m.id) === "sweep" ? "mine" : m.id}`);
+      if (m.kind === "lane") a.add("thing:lane");
+    }
+    const places: string[] = [];
+    for (const x of plan.intents.filter((y) => y.beat === bi)) {
+      if (x.kind === "place") places.push(`place:${norm(x.text)}`);
+      if (x.kind === "number" && !x.year && x.value !== undefined) a.add(`number:${x.value}`);
+      if (x.kind === "object" && x.object) a.add(`thing:${x.object === "sweep" ? "mine" : x.object}`);
+    }
+    // only a beat with no view of its own stands on the last place (the director keeps the camera there)
+    const ownLook = Boolean((b as { look?: unknown }).look);
+    for (const p of places.length ? places : ownLook ? [] : lastPlaces) a.add(p);
+    if (places.length) lastPlaces = places;
+    else if (ownLook) lastPlaces = [];
+    out.push(a);
+  });
+  return out;
+}
+
+/** Where a beat stands on the table: its view (or the last one, for a beat with no place of its own) and its points. */
+function regionsOf(c: ReelContent, plan: { intents: Intent[] }): { look: { lon: number; lat: number; span: number } | null; pts: [number, number][] }[] {
+  let last: { lon: number; lat: number; span: number } | null = null;
+  return c.beats.map((b, bi) => {
+    const own = (b as { look?: { lon: number; lat: number; span: number } }).look ?? null;
+    const look = own ?? last;
+    if (own) last = own;
+    const pts: [number, number][] = plan.intents.filter((x) => x.beat === bi && x.kind === "place" && x.lon !== undefined).map((x) => [x.lon!, x.lat!]);
+    for (const m of ((b as { marks?: Mark[] }).marks ?? [])) if ("lon" in m && typeof m.lon === "number" && typeof (m as { lat?: number }).lat === "number") pts.push([m.lon, (m as { lat: number }).lat]);
+    if (look) pts.push([look.lon, look.lat]);
+    return { look, pts };
+  });
+}
+const inView = (v: { lon: number; lat: number; span: number } | null, p: [number, number]) => Boolean(v) && Math.abs(p[0] - v!.lon) <= v!.span * 0.6 && Math.abs(p[1] - v!.lat) <= v!.span * 0.6;
+
+/** Every beat shares an anchor (a thing, a place or a number) with the one before it, or stands within the view the one
+ *  before had of the table (a push or a pan reaches it); otherwise the plan is refused. */
+export function relatedProblems(c: ReelContent, sb: Pick<Storyboard, "words">, plan = planIntents(c, sb)): string[] {
+  const an = anchorsOf(c, sb, plan);
+  const rg = regionsOf(c, plan);
+  const out: string[] = [];
+  for (let i = 1; i < c.beats.length; i += 1) {
+    const shared = [...an[i]].filter((x) => an[i - 1].has(x));
+    const near = rg[i].pts.some((p) => inView(rg[i - 1].look, p)) || rg[i - 1].pts.some((p) => inView(rg[i].look, p));
+    if (!shared.length && !near) out.push(`${c.beats[i - 1].cue} → ${c.beats[i].cue}: nothing in common (${[...an[i - 1]].join(", ") || "—"} | ${[...an[i]].join(", ") || "—"})`);
+  }
+  return out;
+}
+
+/**
+ * constant-set-1212 r4 (the r3 sample still held 8.8–10.9 s and 26.7–28.8 s: 2.1 s between two lit events, the limit
+ * is 2 s): the narrated events that light the map table (Reel.tsx EventGlow). Every visual beat said on the table, and
+ * where two of them (or the last one and the beat's end) stand more than ECHO_GAP_S apart, the narrator's own words in
+ * between light the same thing again: «بریجتون» lights the tanker «نفت‌کش» lit, «بی‌مین» the routes «مسیرهای» lit.
+ */
+export const ECHO_GAP_S = 1.6;
+export function glowEvents(c: ReelContent, sb: Storyboard, intents: Intent[] = sb.intents ?? []): Intent[] {
+  const base = intents.filter((x) => x.via !== "plate" && x.via !== "poll" && x.kind !== "decision");
+  const out: Intent[] = [...base];
+  const used = new Set(base.map((x) => x.word));
+  for (const bi of new Set(base.map((x) => x.beat))) {
+    const kind = c.beats[bi]?.kind;
+    const shots = sb.shots.filter((s) => s.beat === bi);
+    if (!shots.length || kind === "hook" || kind === "poll") continue;
+    const end = shots[shots.length - 1].start + shots[shots.length - 1].dur;
+    const ev = base.filter((x) => x.beat === bi).sort((a, z) => a.at - z.at);
+    ev.forEach((x, i) => {
+      const next = i + 1 < ev.length ? ev[i + 1].at : end;
+      const gap = next - x.at;
+      if (gap <= ECHO_GAP_S) return;
+      const n = Math.ceil(gap / ECHO_GAP_S) - 1;
+      for (let k = 1; k <= n; k++) {
+        const target = x.at + (gap * k) / (n + 1);
+        let best = -1, bd = Infinity;
+        sb.words.forEach((w, wi) => {
+          if (used.has(wi) || w.at <= x.at + 0.5 || w.at >= next - 0.3 || norm(w.text).length < 3) return;
+          const d = Math.abs(w.at - target);
+          if (d < bd) { bd = d; best = wi; }
+        });
+        if (best >= 0 && bd <= 0.8) { used.add(best); out.push({ ...x, word: best, at: sb.words[best].at }); }
+      }
+    });
+  }
+  return out.sort((a, z) => a.at - z.at);
+}
+
+/**
+ * constant-set-1212 r5 (the coordinator, 13 Dec: «a mine burst on «خورد»»): where a beat with a mine (or a hit) on the
+ * table says the strike («خورد», «منفجر», «اصابت»), the mine bursts there on that word. One event per strike word.
+ */
+export function burstEvents(c: ReelContent, sb: Storyboard): { at: number; beat: number; lon: number; lat: number }[] {
+  const out: { at: number; beat: number; lon: number; lat: number }[] = [];
+  c.beats.forEach((b, bi) => {
+    const marks = ((b as { marks?: Mark[] }).marks ?? []) as Mark[];
+    const mine = marks.find((m) => m.kind === "object" && /mine|blast/.test(String((m as { id?: string }).id))) as { lon: number; lat: number } | undefined;
+    if (!mine) return;
+    const shots = sb.shots.filter((s) => s.beat === bi);
+    if (!shots.length) return;
+    const from = shots[0].start, to = shots[shots.length - 1].start + shots[shots.length - 1].dur;
+    for (const w of sb.words) if (w.at >= from && w.at < to && /^(خورد|منفجر|اصابت)/.test(norm(w.text))) out.push({ at: w.at, beat: bi, lon: mine.lon, lat: mine.lat });
+  });
   return out;
 }

@@ -3,10 +3,10 @@
 // the render (video/qa.mjs): frozen picture, sync, legibility, loop, loudness, darkness, the vision score.
 import { TEMPLATES, recipeProblems } from "./templates";
 import type { ReelContent, Storyboard } from "./types";
-import { readFrames, scriptTokens, wordsIn } from "./director";
+import { LOOP, readFrames, scriptTokens, wordsIn } from "./director";
 import { actProblems, actsOf, isGeographic } from "./acts";
 import { textIssues } from "./textcheck";
-import { faText, hasLatinDigit, narrationProblems, planIntents, subtitlePages, subtitleProblems } from "./narration";
+import { faText, hasLatinDigit, narrationProblems, planIntents, relatedProblems, setOf, shotProblems, subtitlePages, subtitleProblems } from "./narration";
 
 /** How long a Reel may run (owner, 21 Nov 2026): as long as its content needs to be read and understood, within these. */
 // owner, 3 Dec 2026: a Reel runs 30 to 40 s (the director holds a short one's question until 30 s)
@@ -23,6 +23,10 @@ export type Check = { id: string; ok: boolean; detail: string; fa: string };
 /** How fast the narrator reads, in letters a second (spaces included), measured on the real voice: Sara, eleven_v4,
  *  Divan's settings, 4 Dec 2026, 431 letters in 43.7 s. (director.ts guessWords assumes 13, a third too fast: the
  *  PR's own desk sample, 413 letters, measured 37 s on guessed words and would run over 40 s once voiced.) */
+/** Until 1 Jan 2027 the narrator is Gemini TTS (lib/social/voice-gemini.ts, owner 19 Dec 2026). Its first take read
+ *  8.5 (Erinome, 267 letters in 31.4 s) and the writers were held to that; the owner found it slow («Divan's speaking
+ *  speed is low»), so the take is now brought to Sara's pace in code (voice-gemini.ts paced: 10.5 over the whole take,
+ *  19 Dec v2 sample 10.5) and the writers have Sara's 10 again. */
 export const LETTERS_PER_SECOND = 10;
 /** What a Reel spends besides its words (leads, pads, the poll's reading time): 5 to 6.5 s on the storyboard samples
  *  that are not held to 30 s (divan-abqaiq, -desk, -table3), 12.5 s on the card-layout divan-today; the brief uses 6. */
@@ -47,7 +51,7 @@ export function lengthBrief(platform: keyof typeof LENGTH = "reels"): string {
 export function lengthRetry(seconds: number, platform: keyof typeof LENGTH = "reels"): string {
   const [, hi] = LENGTH[platform];
   const over = Math.max(1, Math.ceil(seconds - Math.floor(hi)));
-  return `YOUR LAST DRAFT RAN ABOUT ${seconds.toFixed(1)} s; the Reel must end by ${Math.floor(hi)} s. Write it again with the same facts and sources, about ${over} s shorter: cut about ${over * LETTERS_PER_SECOND} letters from the narrated lines (drop a clause or a whole line that the screen already shows), keep every number exact.`;
+  return `YOUR LAST DRAFT RAN ABOUT ${seconds.toFixed(1)} s; the Reel must end by ${Math.floor(hi)} s. Write it again with the same facts and sources, about ${over} s shorter: cut about ${Math.round(over * LETTERS_PER_SECOND)} letters from the narrated lines (drop a clause or a whole line that the screen already shows), keep every number exact.`;
 }
 
 /** The owner's words for a Reel over its length (lengthProblem fa): the site (lib/social/run.ts) knows the refusal by them. */
@@ -79,8 +83,10 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   add("text", !issues.length, issues.length ? issues.map((x) => `beat ${x.beat} ${x.field}: ${x.detail}`).join("; ") : "no filler, clean spelling, every named place where its mark is", "متن ویدیو مشکل دارد (پرکننده، املا یا ناهمخوانی با نقشه)");
   const recipe = recipeProblems(c);
   add("recipe", !recipe.length, recipe.length ? recipe.join("; ") : `beats follow «${t.fa}»`, "ترتیب بخش‌ها با قالب نمی‌خواند");
-  const bad = sb.shots.filter((s) => s.dur < 0.99 || s.dur > 2.01);
-  add("shot-length", !bad.length, bad.length ? `shots out of 1–2 s: ${bad.map((s) => `#${s.n} ${s.dur.toFixed(2)} s`).join(", ")}` : `${sb.shots.length} shots, each 1 to 2 s`, "نمایی کوتاه‌تر از ۱ یا بلندتر از ۲ ثانیه است");
+  // constant-set-1212: a shot lasts 2.5-4 s (was 1-2 s); the poll's last shot carries the loop's frames as well
+  // (target 3-4 s; a beat of 4-5 s cannot be cut into two shots of 2.5 s, so it is one shot of up to 5 s)
+  const bad = sb.shots.filter((s, i) => s.dur < 2.49 || (s.dur > 5.01 && !(i === sb.shots.length - 1 && s.dur <= 5.01 + LOOP / sb.fps)));
+  add("shot-length", !bad.length, bad.length ? `shots out of 2.5–5 s: ${bad.map((s) => `#${s.n} ${s.dur.toFixed(2)} s`).join(", ")}` : `${sb.shots.length} shots, each 2.5 to 5 s`, "نمایی کوتاه‌تر از ۲٫۵ یا بلندتر از ۵ ثانیه است");
   const wordy = sb.shots.filter((s) => wordsIn(s.text.header) + wordsIn(s.text.sub) > sb.checks.max_words_per_shot);
   add("shot-words", !wordy.length, wordy.length ? `over ${sb.checks.max_words_per_shot} words: ${wordy.map((s) => `#${s.n}`).join(", ")}` : "8 words or fewer in every shot", "متن یک نما بیش از ۸ کلمه است");
   const crowded = sb.shots.filter((s) => wordsIn(s.text.header) + wordsIn(s.text.sub) + s.text.chips.reduce((n, x) => n + wordsIn(x), 0) > sb.checks.max_words_on_screen);
@@ -91,7 +97,9 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   // the hook is one picture: it says its line and gives way within 3 s (the reference turns its first picture in 2)
   const hookEnd = sb.shots.filter((s) => s.beat === 0 && s.text.header).reduce((t, s) => Math.max(t, s.start + s.dur), 0);
   add("hook-short", hookEnd <= 3.0, `the hook lasts ${hookEnd.toFixed(1)} s`, "قلاب بیش از ۳ ثانیه طول می‌کشد");
-  const off = sb.shots.filter((s) => s.word_at !== null && Math.abs(s.word_at - s.start) > sb.checks.sync_tolerance_s + 0.2);
+  // constant-set-1212: a later shot of the hook is a push on the same AI clip (no new picture), so it needs no word of its own
+  const pushOnPlate = (s: (typeof sb.shots)[number]) => s.beat === 0 && setOf(c, 0) === "plate" && sb.shots.find((z) => z.beat === 0) !== s;
+  const off = sb.shots.filter((s) => s.word_at !== null && Math.abs(s.word_at - s.start) > sb.checks.sync_tolerance_s + 0.2 && !pushOnPlate(s));
   add("sync", !off.length, off.length ? `shots far from their word: ${off.map((s) => `#${s.n} ${(s.word_at! - s.start).toFixed(2)} s`).join(", ")}` : "every shot starts on its word (±0.4 s)", "تصویر با کلمهٔ راوی هم‌زمان نیست");
   const v0 = sb.voice[0];
   add("voice-zero", !sb.voice.length || v0.from <= 3, v0 ? `first line at frame ${v0.from}` : "no narrator", "صدای راوی از ثانیهٔ صفر شروع نمی‌شود");
@@ -139,8 +147,26 @@ export function storyboardChecks(c: ReelContent, sb: Storyboard): Check[] {
   // thing → it enters, two sides → a split, a question → its card), and no narrated stretch goes 2 s without a new
   // picture. Judged on the guessed word times before the voice is paid for, and again on the real ones before the render.
   const plan = planIntents(c, sb);
-  const np = narrationProblems(c, sb, plan);
+  // video-1222: the unnarrated beats move by themselves (Reel.tsx): a gauge's bars rise one by one, a poll's options slide in
+  // and its badge lands; those are new pictures too (the frames GaugePic and PollPic draw them on)
+  const moves = c.beats.flatMap((b, bi) => {
+    const own = sb.shots.filter((s) => s.beat === bi);
+    if (!own.length) return [];
+    const s0 = own[0].start;
+    const lenF = own.reduce((n, s) => n + Math.round(s.dur * sb.fps), 0);
+    if (b.kind === "gauge") return b.roads.map((_, i) => s0 + (8 + i * 22 + 15) / sb.fps);
+    if (b.kind === "poll") return [...b.options.map((_, i) => s0 + (8 + i * 12) / sb.fps), s0 + Math.max(30, lenF - LOOP - 46) / sb.fps];
+    return [];
+  });
+  const np = narrationProblems(c, sb, plan, moves);
   add("narration", !np.length, np.length ? np.slice(0, 4).join("; ") : `${plan.clauses.length} clauses, ${plan.intents.length} visual beats, each on its word`, "جمله‌ای از راوی تصویر خودش را ندارد");
+  // constant-set-1212 (Ali on revived-v3: «transition kheili sari mishan, bazan rabti nadaran, constant hefz beshe, enghad
+  // ja b ja nashe»): one map table, shots of 2.5 s or more, at most one hard cut per 6 s, the table left once at most and
+  // only by a camera move; and every beat shares a thing, a place or a number with the one before it
+  const shp = shotProblems(c, sb);
+  add("shots", !shp.length, shp.length ? shp.slice(0, 3).join("; ") : `${sb.shots.length} shots, each 2.5 s or more, one map table`, "نما خیلی کوتاه است یا ویدیو از صحنهٔ ثابت بیرون می‌پرد");
+  const rp = relatedProblems(c, sb, plan);
+  add("related", !rp.length, rp.length ? rp.slice(0, 3).join("; ") : "every beat shares a thing, a place or a number with the one before", "دو نمای پشت سر هم ربطی به هم ندارند");
   // narration-1211 (Ali: «زیرنویس‌ها درست‌تر و کامل‌تر باشند»): the subtitles are the narration, whole: 100 % of the said
   // words in order, each lit within 80 ms of its word, phrase lines, Persian digits
   const sp = sb.words.length ? subtitleProblems(c, sb, subtitlePages(sb, c)) : [];

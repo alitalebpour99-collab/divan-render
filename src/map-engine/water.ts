@@ -233,3 +233,33 @@ export function landOn(path: [number, number][], stepKm = 2): [number, number][]
 export function landShapes(span: number): any[] {
   return [worldFor(span).land, ...(span < 30 ? COASTS : []), ...(span < 30 && ISLANDS ? [ISLANDS] : [])];
 }
+
+/**
+ * constant-set-1212 r2 (Ali: «constant hefz beshe»; the sample held 12–16 s on open water with no coast in sight): the
+ * share of land under the map band of a look (9 × 12 samples between a quarter and four fifths of the frame's height,
+ * the band under the header and over the subtitles), from the look's span (degrees across the frame) on a 9:16 frame.
+ */
+export function landShare(look: { lon: number; lat: number; span: number }): number {
+  const cos = Math.max(0.3, Math.cos((look.lat * Math.PI) / 180));
+  const hx = look.span / 2 / cos;
+  const hy = (look.span / 2) * (16 / 9);
+  let land = 0;
+  for (let i = 0; i < 9; i++)
+    for (let j = 0; j < 12; j++) if (landAt([look.lon + hx * (-0.85 + (1.7 * i) / 8), look.lat + hy * (0.5 - (1.1 * j) / 11)])) land += 1;
+  return land / (9 * 12);
+}
+/** The least land a map look keeps in its band: the coast is always in the frame (one table, never an empty sea). */
+// r6 (the r5 sample held 7.2–12.4 s over bare sea by Farsi island at 13–18 % land): a map look keeps 30 % land, so the
+// beat's travel moves coast across the frame (and the island's coast and Iran's shore stay in view)
+export const COAST_MIN = 0.3;
+/** A look widened (20 % a step, at most 4 times, never past 60°) until the coast is in its band; inland looks are kept. */
+export function coastLook<T extends { lon: number; lat: number; span: number }>(look: T): T {
+  if (landShare(look) >= COAST_MIN) return look;
+  let span = look.span;
+  const most = Math.min(60, look.span * 6);
+  while (span * 1.2 <= most) {
+    span *= 1.2;
+    if (landShare({ ...look, span }) >= COAST_MIN) return { ...look, span };
+  }
+  return look;
+}

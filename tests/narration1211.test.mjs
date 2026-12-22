@@ -76,15 +76,13 @@ test("subtitles: the whole narration, phrase lines, in order, never a number cut
   assert.ok(subtitleProblems(c, sb, broken).some((x) => x.includes("never shown")));
 });
 
-test("an AI plate plays only while its thing is said; places, counts and sides are the map's", () => {
+test("constant set: only the hook plays its AI plate; every later beat happens on the map table", () => {
   const { c, sb } = built();
   const plan = planIntents(c, sb);
   const w = plateWindows(c, sb, plan.intents);
-  const m0 = c.beats.findIndex((b) => b.cue === "m0");
-  const farsi = plan.intents.find((x) => x.kind === "place" && x.cue === "m0");
-  assert.ok(w.get(m0).length >= 2, "tanker, then the mine: two windows");
-  assert.ok(w.get(m0).every(([a, z]) => farsi.at < a || farsi.at >= z), "the plate is off when Farsi Island is named");
-  assert.deepEqual(w.get(c.beats.findIndex((b) => b.cue === "n1")), [], "the count of mines is drawn on the map, not over a tanker column");
+  assert.ok((w.get(0) ?? []).length === 1, "the hook plays its plate, whole");
+  for (const cue of ["m0", "n0", "n1", "m1"]) assert.equal(w.get(c.beats.findIndex((b) => b.cue === cue)), undefined, `${cue} stays on the table`);
+  assert.ok(!plan.intents.some((x) => x.via === "plate" && x.beat > 0), "no thing is shown on a plate after the hook");
 });
 
 test("a counted pile that finishes before the next said beat carries a hold-motion, or the plan fails", () => {

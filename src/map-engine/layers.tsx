@@ -3,7 +3,7 @@
 import React from "react";
 import { geoInterpolate, geoDistance } from "d3-geo";
 import { useView } from "./MapStage";
-import { country, km } from "./world";
+import { country, km, closeWorld, CLOSE_BELOW } from "./world";
 import { VAZIR } from "./fonts";
 import { place, textWidth, type Box } from "./labels";
 import { flagArt, flagAspect } from "./flags";
@@ -51,7 +51,9 @@ export const CountryFill: React.FC<{ a3: string; color: string; t: number; dur?:
   const v = useView();
   const c = country(a3);
   if (!c || t < 0) return null;
-  const d = v.path(c.geo);
+  // r8: a close view fills the state's accurate shape, its islands with it (world.ts closeWorld)
+  const fine = v.look.span < CLOSE_BELOW ? closeWorld().byA3.get(a3) : undefined;
+  const d = v.path(fine ?? c.geo);
   if (!d) return null;
   const centre = v.at(c.centroid[0], c.centroid[1]) ?? [v.frame.x + v.frame.w / 2, v.frame.y + v.frame.h / 2];
   const k = out3(t / dur);

@@ -68,3 +68,29 @@ export function nearestGap(a3a: string, a3b: string, box: [[number, number], [nu
   }
   return best;
 }
+
+/**
+ * constant-set-1212 r8 (Ali, 13 Dec: «every border, sea, island and coast must be accurate»): a close view of the Gulf
+ * and the strait (span under `CLOSE_BELOW`) draws the geoBoundaries ADM0 shapes of the fourteen states around it
+ * (data/geoboundaries-adm0.json, licences in its `sources`): they carry the islands the 1:50m file leaves out (Larak,
+ * Hormuz island, Hengam, Abu Musa, Kish, Kharg, Sirri). The few islets the simplified file also drops are drawn as
+ * dots of their own size at their real places (`ISLETS`), never left as open sea under their names.
+ */
+import gb from "./data/geoboundaries-adm0.json";
+export const CLOSE_BELOW = 12;
+let close: { land: any; borders: any; byA3: Map<string, any> } | null = null;
+export function closeWorld() {
+  if (close) return close;
+  const t = gb as any;
+  const keys = Object.keys(t.objects);
+  const byA3 = new Map<string, any>(keys.map((k) => [k, merge(t, (t.objects[k].geometries ?? [t.objects[k]]) as any)]));
+  const all = keys.flatMap((k) => (t.objects[k].geometries ?? [t.objects[k]]) as any[]);
+  close = { land: merge(t, all as any), borders: mesh(t, { type: "GeometryCollection", geometries: all } as any, (a: any, b: any) => a !== b), byA3 };
+  return close;
+}
+/** islets the simplified shapes drop: [lon, lat, radius km] */
+export const ISLETS: { id: string; lon: number; lat: number; km: number }[] = [
+  { id: "greater-tunb", lon: 55.303, lat: 26.263, km: 1.6 },
+  { id: "lesser-tunb", lon: 55.146, lat: 26.238, km: 0.7 },
+  { id: "farsi", lon: 50.172, lat: 27.995, km: 0.35 },
+];

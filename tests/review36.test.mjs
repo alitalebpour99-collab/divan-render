@@ -44,10 +44,12 @@ test("the writers are told the length: 30 to 40 s and a letter budget, in both p
   assert.ok(src("lib/agents/decision.ts").includes("system: `${SYSTEM[variant]}\\n${lengthBrief()}`"), "every decision variant carries the length");
 });
 
-test("a long draft is measured and sent back once with its overshoot; a second miss is refused in plain words", () => {
+test("a long draft is measured and sent back once with its overshoot; a second miss is refused in plain words", async () => {
   // at the narrator's measured pace the short samples fit, and the long ones are caught BEFORE a voice is paid for:
   // divan-desk (413 letters) measured 37.1 s on guessed words and runs about 46 s once voiced
-  for (const n of ["divan-number", "divan-strait"]) assert.equal(draftLength(read(n)).problem, null, n);
+  // (divan-strait fits at Sara's 10 letters a second, which the Gemini take is brought to as well: voice-gemini.ts paced)
+  const { LETTERS_PER_SECOND } = await import("../src/storyboard/checks.ts");
+  for (const n of LETTERS_PER_SECOND >= 10 ? ["divan-number", "divan-strait"] : ["divan-number"]) assert.equal(draftLength(read(n)).problem, null, n);
   for (const n of ["divan-desk", "divan-abqaiq", "divan-table3"]) assert.ok(draftLength(read(n)).seconds > LENGTH.reels[1], n);
   // the desk sample with its road lines said twice: over 40 s
   const p = read("divan-desk");
@@ -78,23 +80,25 @@ test("the site frees the slot of a Reel refused for its length instead of three 
 });
 
 test("the site's voice keeps as many letters as the brief asks for (it dropped every line past 270)", async () => {
-  const { narrationLetters } = await import("../src/storyboard/checks.ts");
+  const { narrationLetters, LETTERS_PER_SECOND } = await import("../src/storyboard/checks.ts");
   const { most } = narrationLetters();
-  assert.ok(most >= 300 && most > 270, `${most}`);
+  // 34 s of voice at the narrator's pace: 340 letters (Sara, and the paced Gemini take); never back to 270
+  assert.ok(most >= Math.round(34 * LETTERS_PER_SECOND) && most > 270, `${most}`);
   assert.match(lengthBrief(), new RegExp(`never more than ${most}`));
   assert.match(src("lib/social/voice.ts"), /DECISION_NARRATION_MAX = narrationLetters\(\)\.most/);
 });
 
 test("a pause in the real voice no longer leaves a cut mid-silence (the sync check refused the voiced test Reel)", async () => {
   const { cutBeat } = await import("../src/storyboard/director.ts");
-  // 4.4 s, three views; no word within 10 frames of the even cuts (44, 88): the voice pauses after frame 30
-  const words = [0, 10, 20, 30, 62, 70, 80, 95, 105, 115];
-  const cuts = cutBeat(0, 132, words, 3);
-  const ends = [...cuts.slice(1), 132];
-  cuts.forEach((c, i) => assert.ok(ends[i] - c >= 30 && ends[i] - c <= 60, `shot ${i} ${ends[i] - c} frames`));
+  // constant-set-1212: shots of 2.5-4 s (75-120 frames). 9.6 s, three views; no word within 10 frames of the even cuts
+  // (96, 192): the voice pauses after frame 75
+  const words = [0, 25, 50, 75, 112, 140, 170, 205, 230, 260];
+  const cuts = cutBeat(0, 288, words, 3);
+  const ends = [...cuts.slice(1), 288];
+  cuts.forEach((c, i) => assert.ok(ends[i] - c >= 75 && ends[i] - c <= 120, `shot ${i} ${ends[i] - c} frames`));
   for (const c of cuts.slice(1)) assert.ok(words.some((w) => Math.abs(w - c) <= 6), `cut ${c} is not on a word`);
-  // a beat whose words are near the even cuts is cut exactly as before
-  assert.deepEqual(cutBeat(0, 132, [0, 15, 44, 60, 88, 100], 3), [0, 44, 88]);
+  // a beat whose words are near the even cuts is cut exactly there
+  assert.deepEqual(cutBeat(0, 288, [0, 40, 96, 140, 192, 230], 3), [0, 96, 192]);
   // a map beat never gets a shot more than it asked for
-  assert.ok(cutBeat(0, 132, words, 3, false).length <= 3);
+  assert.ok(cutBeat(0, 288, words, 3, false).length <= 3);
 });

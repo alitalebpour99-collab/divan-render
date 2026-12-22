@@ -163,8 +163,13 @@ export type Shot = {
   meaning: string;
   /** the marks this shot brings onto the map, by index into its beat's marks */
   marks: number[];
+  /** constant-set-1212: seconds when each of `marks` lands inside the shot (director landsOf); absent = at the shot's start */
+  lands?: number[];
   /** the view of a beat inside its picture: which of a road's three views, which share of a chart's pen */
   view: number;
+  /** video-1222: seconds (from the Reel's start) when the beat's next view comes inside this shot without a cut: a 2.5 s
+   *  shot can hold a road's cost or a figure's unit and source, which the 1-2 s engine gave shots of their own */
+  viewAt?: number[];
 };
 
 export type Storyboard = {

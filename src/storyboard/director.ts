@@ -1,11 +1,13 @@
 // The director: from a Reel's content and the narrator's words to its storyboard (storyboard-fa.md §1 step 5).
 // Pure (no React): the site and the renderer both run it. Every beat lasts as long as its line is said; it is cut
-// into shots of 1 to 2 seconds, each cut made on a word the narrator says, so a picture changes when a word lands.
+// into shots of 2.5 to 4 seconds (constant-set-1212; was 1-2 s), each cut made on a word the narrator says; inside a
+// shot the picture keeps changing on the words (narration.ts intents), on one constant map table.
 // Each shot says what it shows, how it moves, what it writes, what it sounds like, how it leaves, and why it is there.
 import { geoDistance, geoInterpolate } from "d3-geo";
 import type { Look } from "../map-engine/camera";
 import { CAPITALS } from "../map-engine/capitals";
 import { PLACES_FA } from "../map-engine/names";
+import { coastLook } from "../map-engine/water";
 import { country } from "../map-engine/world";
 import { textWidth } from "../map-engine/labels";
 import { bandBottom, fitPoints, WIDE } from "./legend";
@@ -42,8 +44,11 @@ export function arriveOf(shots: Shot[], s: Shot, fps = FPS): number {
   const len = Math.round(s.dur * fps);
   return s.motion.camera === "dive" ? Math.max(0, Math.min(TRAVEL.dive, len - 8)) : s.motion.camera === "pan" ? Math.max(0, Math.min(TRAVEL.pan, len - 8)) : 0;
 }
-const MIN_SHOT = 30;
-const MAX_SHOT = 60;
+// constant-set-1212 (Ali on revived-v3: «transition kheili sari mishan, bazan rabti nadaran, constant hefz beshe, enghad
+// ja b ja nashe»): a shot lasts 2.5 to 4 s (target 3-4 s); the 1.5-2 s energy comes from motion INSIDE the shot
+// (words, counters, objects landing on their word: narration.ts intents), never from cuts. Was 1-2 s.
+export const MIN_SHOT = 75;
+export const MAX_SHOT = 120;
 /** the narrator starts within the first 3 frames; every other line a little after its beat begins */
 const LEAD = { hook: 2, other: 4 } as const;
 const PAD = 6;
@@ -323,7 +328,11 @@ export function cutBeat(from: number, to: number, wordStarts: number[], need: nu
   // finds nothing, a wider look (20 frames) takes the nearest word after which the rest of the beat can still be cut
   // into 1–2 s shots, with one shot more if that is what it takes (not on a map beat or the hook); from there on the cuts are spaced from that word.
   let shifted = false;
-  const near = (target: number, span: number, ok: (w: number) => boolean) => wordStarts.filter((w) => Math.abs(w - target) <= span).sort((a, b) => Math.abs(a - target) - Math.abs(b - target)).find(ok);
+  const near0 = (list: number[], target: number, span: number, ok: (w: number) => boolean) => list.filter((w) => Math.abs(w - target) <= span).sort((a, b) => Math.abs(a - target) - Math.abs(b - target)).find(ok);
+  // constant-set-1212 r2: when no word start itself keeps the shots 2.5 s or longer, the cut may come up to 4 frames after
+  // a word's start (still on that word: sync allows 0.4 s); the hook's «مین‌روبی» came one frame short of 2.5 s
+  const lagged = wordStarts.flatMap((w) => [w + 2, w + 4]);
+  const near = (target: number, span: number, ok: (w: number) => boolean) => near0(wordStarts, target, span, ok) ?? near0(lagged, target, span, ok);
   for (let i = 1; i < want; i += 1) {
     const last = cuts[cuts.length - 1];
     const even = shifted ? last + Math.round((to - last) / (want - i + 1)) : from + Math.round((len * i) / want);
@@ -340,6 +349,16 @@ export function cutBeat(from: number, to: number, wordStarts: number[], need: nu
       }
       if (c !== undefined) shifted = true;
     }
+    // video-1222 (Reel 210, 22 Dec 2026: «shots far from their word: #13 0.60 s»): a cut that finds no word start in the
+    // looks above used to fall on the even frame, in the narrator's pause, and the gate refused the voiced Reel. Now the
+    // widest look (1 s) takes any word start that leaves the shots 2.5 s or longer (one shot may run to 5 s, the
+    // shot-length rule), and when none exists the rest of the beat stays one shot: a cut is never placed off its word.
+    if (c === undefined) {
+      const relaxed = (w: number) => w - last >= MIN_SHOT && w - last <= MAX_SHOT + 30 && to - w >= (want - i) * MIN_SHOT;
+      c = near(even, 30, relaxed);
+      if (c !== undefined) shifted = true;
+      else if (to - last <= MAX_SHOT + 30) break;
+    }
     cuts.push(c ?? even);
   }
   return cuts;
@@ -347,25 +366,52 @@ export function cutBeat(from: number, to: number, wordStarts: number[], need: nu
 
 const SFX_OF: Partial<Record<Beat["kind"], Shot["sound"]["sfx"]>> = { hook: "hit", map: "whoosh", chart: "tick", number: "rise", flags: "pop", demand: "whoosh", road: "swish", gauge: "tick", poll: "rise" };
 
+/** constant-set-1212: when each of a shot's marks lands (seconds): groups opened by a disc, a name, a line or a callout,
+ *  spread over the shot and each moved to the nearest word start; a thing lands with the group before it. */
+export function landsOf(ms: Mark[], from: number, to: number, wordStarts: number[], fps = FPS): number[] {
+  const opens = (m: Mark) => m.kind === "marker" || m.kind === "callout" || m.kind === "label" || m.kind === "lane" || m.kind === "pins" || m.kind === "claim";
+  const group: number[] = [];
+  let g = -1;
+  for (const m of ms) { if (g < 0 || opens(m)) g += 1; group.push(g); }
+  const n = Math.max(1, g + 1);
+  const span = Math.max(0, to - from);
+  const times = Array.from({ length: n }, (_, j) => {
+    const even = from + Math.round((span * j) / n);
+    if (j === 0) return even;
+    const w = wordStarts.filter((x) => x > from + 20 && x < to && Math.abs(x - even) <= 18).sort((a, z) => Math.abs(a - even) - Math.abs(z - even))[0];
+    return w ?? even;
+  });
+  return group.map((j) => times[j] / fps);
+}
+
 /** How many shots direct() cuts a beat into when it has no recorded line (round 5: enrich.ts fills each with a mark). */
 export function shotsFor(b: Beat, fps = FPS): number {
   const lead = b.kind === "hook" ? LEAD.hook : LEAD.other;
   const ws = guessWords(b.say ?? "", fps);
   const spoken = ws.length ? ws[ws.length - 1].from + ws[ws.length - 1].frames : 0;
-  const need = viewsOf(b);
-  const len = Math.max(floorOf(b), spoken ? lead + spoken + PAD : 0, need * MIN_SHOT);
+  const said0 = spoken ? lead + spoken + PAD : 0;
+  const need = Math.max(1, Math.min(viewsOf(b), Math.floor(Math.max(said0, b.kind === "poll" ? 3 * 32 : 0) / MIN_SHOT) || 1));
+  const len = Math.max(floorOf(b), said0, need * MIN_SHOT);
   return Math.min(Math.max(1, Math.floor(len / MIN_SHOT)), Math.max(need, Math.ceil(len / MAX_SHOT)));
 }
 
 /** A word as the caption shows it: no harakat, no tatweel (the say-text keeps them for the narrator only). */
 export const plainWord = (w: string): string => String(w).replace(/[ً-ْٰـ]/g, "");
+/**
+ * A spoken word as the caption shows it (video-1222, Reel 210: the caption read «راه جیم» where the script says «راه ج»):
+ * the site says a road's lone letter by its name so the narrator does not swallow it (lib/social/voice.ts SAY_AS); the
+ * caption writes the letter, as the script and the road card do. «بِ» is «ب» once its mark is dropped.
+ */
+export const shownWord = (w: string): string => plainWord(w).replace(/^جیم(?=[.,،؛:!?؟]*$)/, "ج");
 /** Tokens of a line for the caption-vs-script check: plain words, no punctuation, ZWNJ and spaces treated alike. */
 export const scriptTokens = (s: string): string[] =>
   plainWord(String(s ?? ""))
     .replace(/‌/g, "")
     .replace(/[.,،؛:!?؟«»"()[\]…\-–—]/g, " ")
     .split(/\s+/)
-    .filter(Boolean);
+    .filter(Boolean)
+    // a road's letter compares as the letter, said by its name or written (video-1222)
+    .map((t) => (t === "جیم" ? "ج" : t));
 
 export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Storyboard {
   const shots: Shot[] = [];
@@ -382,7 +428,9 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
     const lead = b.kind === "hook" ? LEAD.hook : LEAD.other;
     const ws = line?.words?.length ? line.words : line ? [] : guessWords(b.say ?? "", fps);
     const spoken = line ? line.frames : ws.length ? ws[ws.length - 1].from + ws[ws.length - 1].frames : 0;
-    const need = viewsOf(b);
+    // constant-set-1212: no more shots than the line fills at 2.5 s each (a beat is never stretched to give a view its shot)
+    const said0 = spoken ? lead + spoken + PAD : 0;
+    const need = Math.max(1, Math.min(viewsOf(b), Math.floor(Math.max(said0, b.kind === "poll" ? 3 * 32 : 0) / MIN_SHOT) || 1));
     // narration-1211 (Ali: «ربط خاصی به حرف راوی ندارد»; faster pace, no dead air): a narrated beat is read while it is
     // heard, so its on-screen reading time may outlast the narrator by READ_OVER at most (m1 of divan-1205-c sat 3 s
     // silent after its line for its legend's words, a held picture)
@@ -398,7 +446,7 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
     const len = len0 + (bi === c.beats.length - 1 ? extra : 0);
     if (line) voice.push({ file: line.file, from: at + lead, frames: line.frames, cue: b.cue });
     // upgrade-1204: the take may carry harakat for the narrator (ahura-video-qc G3); the caption shows the script's plain word
-    for (const w of ws) words.push({ text: plainWord(w.text), at: (at + lead + w.from) / fps, end: (at + lead + w.from + w.frames) / fps, cue: b.cue });
+    for (const w of ws) words.push({ text: shownWord(w.text), at: (at + lead + w.from) / fps, end: (at + lead + w.from + w.frames) / fps, cue: b.cue });
     const starts = ws.map((w) => at + lead + w.from);
     // a map beat and the hook bring a mark with every shot (enrich.ts): they never get a shot more than their marks
     const cuts = cutBeat(at, at + len, starts, need, b.kind !== "map" && b.kind !== "hook");
@@ -412,9 +460,30 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
     // country) with one numbered place at its far end is followed: the line draws from its start as the camera travels
     // with it, its middle, then its end, where the place's disc, its things and its legend row land; then the whole line
     const flw = b.kind === "map" && beatLook && cuts.length >= 3 && discIdx.length === 1 ? followOf(marks, beatLook, cuts.length) : null;
+    // video-1222 (Reel 210 under constant-set-1212): a beat now gets fewer shots than views (shots of 2.5 s), and the
+    // views it lost never came: a road's cost and source, a figure's unit, line and source stayed off the screen. They now
+    // come inside the beat's shots on the narrator's words (a clause's first word first), each at least 0.8 s apart
+    const reveals: number[] = [];
+    if (b.kind === "road" || b.kind === "number" || b.kind === "chart" || b.kind === "demand") {
+      const all = viewsOf(b);
+      const clauseStarts = new Set(ws.map((w, i) => (i > 0 && /[.،؛:!?؟]$/.test(ws[i - 1].text) ? at + lead + w.from : -1)).filter((x) => x >= 0));
+      let prev = at;
+      for (let v = cuts.length; v < all; v += 1) {
+        const target = at + Math.round((len * (v + 0.5)) / (all + 0.5));
+        const ok = (w: number) => w - prev >= 24 && at + len - w >= 18;
+        const byClause = starts.filter((w) => clauseStarts.has(w) && Math.abs(w - target) <= 24 && ok(w)).sort((a, z) => Math.abs(a - target) - Math.abs(z - target))[0];
+        const byWord = starts.filter((w) => Math.abs(w - target) <= 30 && ok(w)).sort((a, z) => Math.abs(a - target) - Math.abs(z - target))[0];
+        const t = byClause ?? byWord ?? (ok(target) && target > (starts[starts.length - 1] ?? at) ? target : undefined);
+        if (t === undefined) continue;
+        reveals.push(t);
+        prev = t;
+      }
+    }
+    const viewsIn = reveals.length;
     cuts.forEach((s, k) => {
       const e = k + 1 < cuts.length ? cuts[k + 1] : at + len;
-      const view = Math.min(need - 1, Math.floor((k * need) / cuts.length));
+      const view = Math.min(need + viewsIn - 1, Math.floor((k * need) / cuts.length));
+      const viewAt = reveals.filter((t) => t > s && t < e).map((t) => t / fps);
       // the marks this shot brings in: shared out over the shots in order
       const m0 = Math.floor((k * marks.length) / cuts.length);
       const m1 = Math.floor(((k + 1) * marks.length) / cuts.length);
@@ -568,10 +637,10 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
         }
         lastLook = look;
       } else if (lastLook) {
-        // a picture over the map: the map steps back to the region and drifts, so it stays alive and quiet behind
-        const back = { ...lastLook, span: Math.max(lastLook.span * 1.6, 18), tilt: 0 };
-        look = { ...back, lon: back.lon + (back.span > 100 ? 14 * (k + 1) : (k % 2 ? -1 : 1) * back.span * 0.12 * (k + 1)) };
-        camera = k === 0 ? "pull-out" : "pan";
+        // constant-set-1212: a beat with no place of its own happens OVER the last place («پاک‌سازی آن منطقه»): the camera
+        // stays on it and pushes in slowly (8 % a shot), never pulls back to a new region or pans away (Ali: «ja b ja nashe»)
+        look = { ...lastLook, span: lastLook.span * Math.pow(0.92, k + 1), tilt: 0 };
+        camera = "push";
       } else camera = b.kind === "chart" ? "pen" : "push";
       const layer: Shot["picture"]["layer"] = b.kind === "hook" || b.kind === "map" || b.kind === "demand" ? "map" : b.kind;
       const next = c.beats[bi + 1];
@@ -585,7 +654,7 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
         at_word: word,
         word_at: wordAt,
         picture: { layer, asset: assetOf(b), beat: bi, view: String(view) },
-        motion: { camera, ...(look ? { look } : {}), ...(focus ? { focus: focus.n } : {}), ...(flw ? { follow: Math.round(cuts[Math.min(flw.end, cuts.length - 1)] - s) } : {}), ...(bi === 0 && k === 0 && hookFrom(b) ? { from: hookFrom(b)! } : {}), object: mine.map((i) => ({ id: `${b.kind}-${bi}-mark-${i}`, do: marks[i].kind === "fill" ? "fill" : marks[i].kind === "pins" ? "pop" : marks[i].kind === "object" ? `${(marks[i] as { move?: string }).move ?? "stand"} ${(marks[i] as { id: string }).id}` : "draw", ...(word ? { at_word: word } : {}) })) },
+        motion: { camera, ...(look ? { look: coastLook(look) } : {}), ...(focus ? { focus: focus.n } : {}), ...(flw ? { follow: Math.round(cuts[Math.min(flw.end, cuts.length - 1)] - s) } : {}), ...(bi === 0 && k === 0 && hookFrom(b) ? { from: hookFrom(b)! } : {}), object: mine.map((i) => ({ id: `${b.kind}-${bi}-mark-${i}`, do: marks[i].kind === "fill" ? "fill" : marks[i].kind === "pins" ? "pop" : marks[i].kind === "object" ? `${(marks[i] as { move?: string }).move ?? "stand"} ${(marks[i] as { id: string }).id}` : "draw", ...(word ? { at_word: word } : {}) })) },
         // pass 5: the hook's title stays on through the whole first beat, its detail shots too
         // (until 3 s at most: checks.ts hook-short, the hook gives way within 3 s)
         text: tail ? (e / fps <= 3.0 ? { ...textOf(b, view, k), caption_keyword: word ?? undefined } : { chips: [], caption_keyword: word ?? undefined }) : textOf(b, view, k),
@@ -593,7 +662,11 @@ export function direct(c: ReelContent, lines: VoiceLine[] = [], fps = FPS): Stor
         transition_out: tOut,
         meaning: tail ? `the event in detail, on the hook's map${mine.length ? ` (${mine.map((i) => marks[i].kind).join(", ")})` : ""}` : meaningOf(b, view, mine.map((i) => marks[i])),
         marks: mine,
+        // constant-set-1212: inside a 2.5-4 s shot its marks land one group at a time on the narrator's words (a disc or a
+        // name opens a group, its things land with it), so the picture changes every 1-2 s without a cut
+        ...(k > 0 || b.kind !== "hook" ? { lands: landsOf(mine.map((i) => marks[i]), s + 3 + (k === 0 ? (camera === "dive" ? TRAVEL.dive : camera === "pan" ? TRAVEL.pan : 0) : 0), e - 12, starts, fps) } : {}),
         view,
+        ...(viewAt.length ? { viewAt } : {}),
       });
     });
     at += len;

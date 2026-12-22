@@ -18,7 +18,7 @@ import { actsAt, actsOf, beatProp, isGeographic, type Act, type PropId } from ".
 import { DeskProp, DeskStage, Seal } from "./desk";
 import { MapObject, ObjectDefs, objectBox, objectPoint, columnOf, sailAt, COLUMN_MAX, wetK, artScale, FLOATING, clearOfPanels, shipPose, type Pose } from "../map-engine/objects";
 import { kmAlong, kmPerFrame, pointAt, wayOf } from "../map-engine/ships";
-import { landOn, landAt, boxOnWater } from "../map-engine/water";
+import { landOn, landAt, boxOnWater, coastLook } from "../map-engine/water";
 import { MapMarker, Disc } from "../map-engine/markers";
 import { legendLayout, legendBox, LEGEND, LEGEND_SOURCE_TOP, MARKER_R, type LegendItem } from "./legend";
 const LEGEND_PAD = LEGEND.pad;
@@ -26,7 +26,7 @@ const LEGEND_GAP = LEGEND.gap;
 import { SeaDetail, ScaleAndNorth, scaleGeom } from "../map-engine/detail";
 import { SEA_PLACES_FA } from "../map-engine/names";
 import type { Beat, ChartSpec, Mark, ReelContent, Shot, Storyboard } from "./types";
-import { COUNT_S, faNumber, norm, pageAt, plateWindows, planIntents, subtitlePages, SUB_LEAD, type Intent, type SubPage } from "./narration";
+import { COUNT_S, burstEvents, faNumber, glowEvents, norm, pageAt, plateWindows, planIntents, subtitlePages, SUB_LEAD, type Intent, type SubPage } from "./narration";
 
 export const ROOM = { bg: "#1a2330", bg2: "#202b3a", edge: "#151d28", panel: "rgba(30,41,58,0.94)", line: "#34445a", paper: "#f3efe6", mute: "#a3afbd", amber: "#ffb020", hit: "#ff4d40" };
 const L = 64;
@@ -133,7 +133,54 @@ function cameraKeys(sb: Storyboard, c?: ReelContent): Key[] {
   // the loop: hold the last look, then fly back to the first in the last frames (the frame number goes last: a key's own «at» must not win)
   // round 3C: home in 20 frames, then the last frames are the first frame itself (the judge: «end on the exact 0 s frame»)
   if (keys.length) keys.push({ ...keys[keys.length - 1], at: sb.total - LOOP }, { ...keys[0], at: sb.total - LOOP + 20 }, { ...keys[0], at: sb.total - 1 });
-  return keys.filter((k, i, all) => i === 0 || k.at > all[i - 1].at);
+  // constant-set-1212 r2: every key keeps the coast in the frame (a place flight to a small island came down on open sea)
+  const out = keys.filter((k, i, all) => i === 0 || k.at > all[i - 1].at).map((k) => coastLook(k));
+  // constant-set-1212 r5: each map or number beat's table travels one way at DRIFT (see lookOfFrame)
+  Object.defineProperty(out, "drift", { value: c ? driftsOf(sb, c) : [], enumerable: false });
+  return out;
+}
+
+/**
+ * constant-set-1212 r5 (the coordinator, 13 Dec: «ships moving along the claimed routes», the map clear; the r4 light
+ * pools were the only thing that kept the dark table from holding): through each map or number beat after the hook the
+ * table travels one way, steadily, the way the beat's own thing goes: along its first lane, else along its sailing
+ * ship's way, else down Iran's Gulf coast (east-south-east). The camera follows the ships; it never turns back inside
+ * a beat (a turn is where two frames 2 s apart meet), and the beat's look is the middle of the travel.
+ *
+ * r7: the r6 render measured the travel at work but thin (2 s diffs 0.017–0.026 on the tanker and routes beats, the
+ * header, captions and scrims never move): 0.11 of the span a second.
+ */
+export const DRIFT = 0.11;
+export type Drift = { from: number; to: number; dir: [number, number]; speed?: number };
+function driftsOf(sb: Storyboard, c: ReelContent): Drift[] {
+  const out: Drift[] = [];
+  const end = sb.total - LOOP;
+  c.beats.forEach((b, bi) => {
+    if (bi === 0 || (b.kind !== "map" && b.kind !== "number")) return;
+    const shots = sb.shots.filter((s) => s.beat === bi);
+    if (!shots.length) return;
+    const from = Math.round(shots[0].start * sb.fps);
+    const to = Math.min(end, Math.round((shots[shots.length - 1].start + shots[shots.length - 1].dur) * sb.fps));
+    if (to - from < 30) return;
+    const marks = ((b as { marks?: Mark[] }).marks ?? []) as Mark[];
+    const lane = marks.find((m) => m.kind === "lane") as { coords: [number, number][] } | undefined;
+    const ship = marks.find((m) => m.kind === "object" && m.move === "sail" && m.path && m.path.length >= 2) as { path: [number, number][] } | undefined;
+    const way = lane?.coords ?? ship?.path;
+    let dir: [number, number] = [1, -0.45];
+    if (way) {
+      const [a, z] = [way[0], way[way.length - 1]];
+      const cos = Math.max(0.3, Math.cos((a[1] * Math.PI) / 180));
+      dir = [(z[0] - a[0]) * cos, z[1] - a[1]];
+    }
+    // r7 (the server still pair, frame 840 against 900: the routes beat's travel slid its numbered discs up under the
+    // claim cards): a beat with callouts (cards across the top of the map) travels sideways only, so nothing it shows
+    // rises under a card, and at most 0.6 of its span over the beat (±0.3 about its look)
+    const cards = marks.some((m) => m.kind === "callout") || (sb.intents ?? []).some((x) => x.beat === bi && x.kind === "split");
+    if (cards) dir = [dir[0] >= 0 ? 1 : -1, 0];
+    const n = Math.hypot(dir[0], dir[1]) || 1;
+    out.push({ from, to, dir: [dir[0] / n, dir[1] / n], ...(cards ? { speed: Math.min(DRIFT, (0.6 * sb.fps) / (to - from)) } : {}) });
+  });
+  return out;
 }
 
 /** round 6: where a share's bar stands: above its thing, inside the safe frame */
@@ -433,7 +480,9 @@ function marksRaw(c: ReelContent, sb: Storyboard, f: number, inLoop: boolean, ca
       const onClock = m.kind === "object" && Boolean(clockKey(m)) && (m.count ?? 1) > 1;
       const said = (sb.intents ?? []).find((x) => x.beat === s.beat && x.mark === i);
       // narration-1211: a mark the narrator names lands on its word (2 frames early), not on its shot's cut
-      const at0 = said && !(s.beat === 0 && s.n === 1) ? Math.round(said.at * sb.fps) - 2 : s.beat === 0 && s.n === 1 ? (strike ? 6 : -60) : Math.round(s.start * sb.fps) + 3 + (onClock ? 0 : arriveOf(sb.shots, s, sb.fps));
+      // constant-set-1212: an unnamed mark lands at its own time inside the shot (director landsOf), not all at the cut
+      const land = s.lands?.[s.marks.indexOf(i)];
+      const at0 = said && !(s.beat === 0 && s.n === 1) ? Math.round(said.at * sb.fps) - 2 : s.beat === 0 && s.n === 1 ? (strike ? 6 : -60) : land !== undefined && !onClock ? Math.round(land * sb.fps) : Math.round(s.start * sb.fps) + 3 + (onClock ? 0 : arriveOf(sb.shots, s, sb.fps));
       // round 8: a thing the beat before left on the map keeps its clock (never a gap at the cut, never drawn afresh)
       const key = markKey(m);
       const held = key && !inLoop ? heldOf(carry, key, m) : undefined;
@@ -511,7 +560,7 @@ function marksRaw(c: ReelContent, sb: Storyboard, f: number, inLoop: boolean, ca
 }
 
 /** Iran in amber, every other state a tint (round 2: «only Iran in amber»): the closer the camera, the lighter the fill */
-const fillOpacity = (color: string, span: number) => (color.toLowerCase() === DIVAN.actors.iran ? (span < 12 ? 0.3 : 0.5) : span < 12 ? 0.26 : 0.4);
+const fillOpacity = (color: string, span: number) => (color.toLowerCase() === DIVAN.actors.iran ? 0.5 : span < 12 ? 0.26 : 0.4);
 /** the ground's names the context layer may write: the places of the engine, and every named state at its centroid */
 const PLACE_LIST = Object.values(PLACES_FA);
 /** islands and ports on a close map of the Gulf (round 4), never two of one name */
@@ -1392,6 +1441,114 @@ const TankerGlyph: React.FC<{ s: number }> = ({ s }) => (
 const glyphOf = (id: string | undefined, size: number) => (id === "mine" ? <MineGlyph r={size * 0.32} /> : id === "tanker" ? <TankerGlyph s={size / 100} /> : null);
 
 /**
+ * constant-set-1212 r5 (the coordinator, 13 Dec: the r4 light pools read as an amber fog; «ring pulses at the spots, a
+ * mine burst on «خورد», minimal black-and-gold, the map clear»): each narrated event pulses two gold rings at its spot
+ * and a strike word bursts the mine (see the return below). Before (r3/r4), Ali: every narrated event gets its own object animation; the r2 sample held 5.8–16.4 s and
+ * 23.1–29.4 s with the camera drifting, measured: a drift alone cannot move Divan's dark map 2 % in 2 s): each visual beat
+ * the narrator says on the map table lights the table where it happens, a soft pool of light that swells from the
+ * place, thing or claim and fades over GLOW_S, in the event's colour (a hit in red, a side in its actor's colour)
+ */
+export const GLOW_S = 2.0;
+/** r5: how long a ring pulse at an event's spot runs */
+export const RING_S = 1.6;
+const EventGlow: React.FC<{ p: ReelContent; sb: Storyboard; f: number; look: Look; dim: number }> = ({ p, sb, f, look, dim }) => {
+  const t = f / sb.fps;
+  const view = makeView(look, STAGE, DIVAN, f, "glow");
+  // r4: with the narrator's own words in the gaps over ECHO_GAP_S lighting the same thing again (narration.ts glowEvents)
+  // r6 (the coordinator: «one sonar ring at a time, the next starts after the previous fades»): each ring runs until the
+  // next event's word at most, and its band is gone by then
+  const evs = glowEvents(p, sb).slice().sort((a, b) => a.at - b.at);
+  const lenOf = (x: Intent) => { const nx = evs.find((z) => z.at > x.at + 0.01); return Math.min(RING_S, nx ? nx.at - x.at - 0.03 : RING_S); };
+  const live = evs.filter((x) => t >= x.at && t < x.at + lenOf(x));
+  const spot = (x: Intent): [number, number] => {
+    if (x.lon !== undefined && x.lat !== undefined) { const q = view.at(x.lon, x.lat); if (q) return q; }
+    // a side of a claim lights its own callout (the mark in its colour), not the frame's middle under the cards
+    const own = x.kind === "split" && x.color ? (p.beats[x.beat] as { marks?: Mark[] }).marks?.find((m) => m.kind === "callout" && String((m as { color?: string }).color).toLowerCase() === x.color!.toLowerCase()) : undefined;
+    const m = own ?? (x.mark !== undefined ? (p.beats[x.beat] as { marks?: Mark[] }).marks?.[x.mark] : undefined);
+    const ll = m && "lon" in m && "lat" in m ? [(m as { lon: number }).lon, (m as { lat: number }).lat] : m && m.kind === "lane" ? m.coords[Math.floor(m.coords.length / 2)] : null;
+    const q = ll ? view.at(ll[0], ll[1]) : null;
+    return q ? [Math.max(160, Math.min(920, q[0])), Math.max(700, Math.min(1260, q[1]))] : [540, 960];
+  };
+  // r5: a gold ring pulse at each event's spot (two rings, 1.2 s), never a wash over the table; a strike word bursts the mine
+  const bursts = burstEvents(p, sb).filter((x) => t >= x.at - 0.05 && t < x.at + 1.4);
+  // r6 (the coordinator: «the lane tankers with the map's own ship art, never crossing callouts»): a route said clear
+  // sails a tanker down every lane of its beat from the word to the beat's end, drawn by MapObject (its hull, wake and
+  // bob), and fades out under a callout or a panel (MapObject's panels) instead of running over it
+  const sails = (sb.intents ?? []).filter((x) => x.hold === "sail" && x.holdUntil !== undefined && x.mark !== undefined && t >= x.at && t < x.holdUntil).flatMap((x) => {
+    const bm = ((p.beats[x.beat] as { marks?: Mark[] }).marks ?? []) as Mark[];
+    const said = bm[x.mark!];
+    return [said, ...bm.filter((q) => q !== said && q.kind === "lane")].filter((m): m is Extract<Mark, { kind: "lane" }> => m?.kind === "lane").map((m, li) => ({ x, m, li }));
+  });
+  // r8 (the coordinator: «one real narrated event between 29 and 31 s»; the routes beat held 27.8–30.8 s after its last
+  // ring): on the claim's own last word («… را بی‌مین می‌داند») the routes it calls clear are swept gold end to end,
+  // from the word to the beat's end: the claim drawn on the water it is about
+  const claims = (sb.intents ?? []).filter((x) => x.hold === "sail" && x.holdUntil !== undefined).flatMap((x) => {
+    const shots = sb.shots.filter((s) => s.beat === x.beat);
+    const end = shots.length ? shots[shots.length - 1].start + shots[shots.length - 1].dur : x.holdUntil!;
+    const last = [...sb.words].reverse().find((w) => w.at >= x.at && w.at < end);
+    if (!last || t < last.at || t >= end) return [];
+    const u = (t - last.at) / Math.max(0.5, end - last.at);
+    const bm = ((p.beats[x.beat] as { marks?: Mark[] }).marks ?? []) as Mark[];
+    return bm.filter((m): m is Extract<Mark, { kind: "lane" }> => m.kind === "lane").map((m, li) => ({ m, li, u }));
+  });
+  const calloutBoxes = sails.length ? [...CHROME, ...frameWordsRaw(p, sb, f, []).words.filter((w) => w.kind === "callout").map((w) => ({ x: w.box.x - 30, y: w.box.y - 30, w: w.box.w + 60, h: w.box.h + 60 }))] : [];
+  return (
+    <g>
+      {live.map((x) => {
+        const u = (t - x.at) / Math.max(0.2, lenOf(x));
+        if (u > 1) return null;
+        const m = x.mark !== undefined ? (p.beats[x.beat] as { marks?: Mark[] }).marks?.[x.mark] : undefined;
+        const hit = m && m.kind === "object" && /mine|blast|hit/.test(String((m as { id?: string }).id ?? ""));
+        const c = x.kind === "split" && x.color ? x.color : hit ? ROOM.hit : ROOM.amber;
+        const [cx, cy] = spot(x);
+        const k = 1 / Math.max(0.4, 1 - dim);
+        return (
+          <g key={x.word}>
+            {[0].map((d, j) => {
+              // a sonar ping (the sweepers hunt mines by sound): a gold band that runs out from the spot and thins as it
+              // goes, the second a smaller echo; measured, a band this wide is what the 36×64 held gate sees
+              const v = (u - d) / (1 - d);
+              if (v < 0) return null;
+              const e = Easing.out(Easing.cubic)(v);
+              return <circle key={d} cx={cx} cy={cy} r={40 + 520 * e * (j ? 0.75 : 1)} fill="none" stroke={c} strokeWidth={(50 - 32 * e) * (j ? 0.5 : 1)} opacity={Math.min(1, 0.6 * Math.pow(1 - v, 0.8) * k)} />;
+            })}
+            <circle cx={cx} cy={cy} r={14} fill={c} opacity={Math.min(1, interpolate(u, [0, 0.1, 0.7, 1], [0, 1, 1, 0], clamp) * k)} />
+          </g>
+        );
+      })}
+      {sails.map(({ x, m, li }) => (
+        <MapObject key={`lane${x.word}-${li}`} o={{ kind: "object", id: "tanker", lon: m.coords[0][0], lat: m.coords[0][1], move: "sail", path: m.coords, size: li ? 0.8 : 0.95 } as Extract<Mark, { kind: "object" }>} t={f - Math.round((x.at + 0.3 * li) * sb.fps)} life={Math.round((x.holdUntil! - x.at - 0.3 * li) * sb.fps)} base={look.span} panels={calloutBoxes} />
+      ))}
+      {claims.map(({ m, li, u }) => {
+        const pts = m.coords.map(([lon, lat]) => view.at(lon, lat)).filter((q): q is [number, number] => Boolean(q));
+        if (pts.length < 2) return null;
+        const len = pts.slice(1).reduce((s, q, i) => s + Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]), 0);
+        const e = Easing.inOut(Easing.cubic)(Math.min(1, u * 1.15));
+        return <polyline key={`claim${li}`} points={pts.map((q) => q.join(",")).join(" ")} fill="none" stroke={ROOM.amber} strokeWidth={22} strokeLinecap="round" strokeLinejoin="round" strokeDasharray={`${len * e} ${len}`} opacity={0.5} />;
+      })}
+      {bursts.map((x) => {
+        const q = view.at(x.lon, x.lat);
+        if (!q) return null;
+        const u = (t - x.at) / 1.4;
+        const flash = interpolate(u, [-0.04, 0.06, 0.45], [0, 1, 0], clamp);
+        const e = Easing.out(Easing.cubic)(Math.max(0, u));
+        return (
+          <g key={`burst${x.at}`}>
+            <circle cx={q[0]} cy={q[1]} r={40 + 150 * e} fill="#fff4d6" opacity={0.85 * flash} />
+            <circle cx={q[0]} cy={q[1]} r={60 + 300 * e} fill="none" stroke={ROOM.hit} strokeWidth={10 - 7 * e} opacity={Math.max(0, 1 - u)} />
+            {Array.from({ length: 10 }, (_, i) => {
+              const a = (i / 10) * Math.PI * 2 + 0.3;
+              const d = 50 + 220 * e;
+              return <circle key={i} cx={q[0] + Math.cos(a) * d} cy={q[1] + Math.sin(a) * d * 0.8} r={7 * (1 - e) + 2} fill={ROOM.amber} opacity={Math.max(0, 1 - u * 1.1)} />;
+            })}
+          </g>
+        );
+      })}
+    </g>
+  );
+};
+
+/**
  * narration-1211: the visual beat of each clause on its word (narration.ts planIntents) that is not the map's camera, a
  * mark, a plate or the beat's own picture: a count (with its quantity, a token a unit), a place's ring and name, the two
  * sides of a claim, a thing named over a plate, a question's card. Each stays until the next beat of its beat.
@@ -1431,6 +1588,30 @@ const IntentLayer: React.FC<{ p: ReelContent; sb: Storyboard; f: number; look: L
     );
   }
   for (const x of all) {
+    // constant-set-1212 hold-motions: the shot keeps changing on the beat's own motion, not on cuts
+    if (x.hold === "elapse" && x.holdUntil !== undefined && t >= x.at && t < Math.min(x.holdUntil + 0.3, endOf(x.beat))) {
+      // a span of time said: its months (days, years) light one after another while the clause goes on, on the same table
+      const v = x.value ?? 0;
+      const n = v > 0 && v <= 24 ? Math.ceil(v) : 12;
+      const go = interpolate(t, [x.at + COUNT_S, Math.max(x.at + COUNT_S + 0.6, x.holdUntil - 0.3)], [0, v > 0 && v <= 24 ? v : n], { ...clamp, easing: Easing.bezier(0.37, 0, 0.63, 1) });
+      const w = 760, gap = 12, cw = (w - gap * (n - 1)) / n;
+      const kA = interpolate(t, [x.at, x.at + 0.25], [0, 1], clamp) * interpolate(t, [x.holdUntil, x.holdUntil + 0.3], [1, 0], clamp);
+      out.push(
+        <svg key={`el${x.word}`} width={1080} height={1920} style={{ position: "absolute", inset: 0, opacity: kA }}>
+          <rect x={540 - w / 2 - 20} y={1160} width={w + 40} height={110} rx={22} fill="rgba(13,19,34,0.78)" />
+          {Array.from({ length: n }, (_, i) => {
+            const fill = Math.max(0, Math.min(1, go - i));
+            return (
+              <g key={i}>
+                <rect x={540 + w / 2 - (i + 1) * cw - i * gap} y={1180} width={cw} height={70} rx={10} fill="none" stroke={ROOM.mute} strokeWidth={3} />
+                <rect x={540 + w / 2 - (i + 1) * cw - i * gap + cw * (1 - fill)} y={1180} width={cw * fill} height={70} rx={10} fill={ROOM.amber} opacity={0.4 + 0.6 * fill} />
+              </g>
+            );
+          })}
+        </svg>,
+      );
+    }
+    // r6: a route said clear sails its tankers on the map itself (EventGlow: the map's own ship art, under no callout)
     const next = all.find((z) => z.beat === x.beat && z.at > x.at + 0.05);
     const until = Math.min(next ? next.at : endOf(x.beat), endOf(x.beat));
     const lt = t - x.at;
@@ -1573,11 +1754,34 @@ const LegendPanel: React.FC<{ items: LegendItem[]; tOf: (n: number) => number; h
   );
 };
 
+/** constant-set-1212 r2: the table's slow drift, a share of the span, and the frames one turn takes */
+export const ORBIT = 0.04;
+export const ORBIT_FRAMES = 270;
 /** The camera at frame f: the shots' keys, and the room's one slow breath over the Reel (the same at its first and last frame). */
 export function lookOfFrame(keys: Key[], f: number, total: number): Look {
   const base = lookAt(keys, f, false);
   const breath = Math.sin((2 * Math.PI * f) / total);
-  return { ...base, span: base.span * (1 + 0.025 * breath), lon: base.lon + base.span * 0.004 * breath };
+  // constant-set-1212 r2 (the sample held 5.9–16.4 s and 23.1–29.6 s with the cuts gone): the table drifts on a slow
+  // circle (ORBIT of the span, one turn about every 9 s, a whole number of turns so the loop's last frame is its first):
+  // any two frames 2 s apart sit 1.3 ORBIT apart, so the map under the header never holds, without a cut
+  const turns = Math.max(1, Math.round(total / ORBIT_FRAMES));
+  const th = (2 * Math.PI * turns * f) / total;
+  const r = base.span * ORBIT;
+  const cos = Math.max(0.3, Math.cos((base.lat * Math.PI) / 180));
+  // r5: and a slow zoom breath (±3 %, about 5 s a breath, whole breaths over the Reel), out of step with the circle
+  const zt = Math.max(1, Math.round(total / 150));
+  const zb = 0.03 * Math.sin((2 * Math.PI * zt * f) / total);
+  // r5: the beat's one-way travel (cameraKeys' drift), centred on the beat's middle (the beat's look
+  // is the middle of its travel)
+  const dr = ((keys as unknown as { drift?: Drift[] }).drift ?? []).find((d) => f >= d.from && f < d.to);
+  let dx = 0, dy = 0;
+  if (dr) {
+    const mid = (dr.from + dr.to) / 2;
+    const s = ((dr.speed ?? DRIFT) * base.span * (f - mid)) / 30;
+    dx = (dr.dir[0] * s) / cos;
+    dy = dr.dir[1] * s;
+  }
+  return { ...base, span: base.span * (1 + 0.025 * breath + zb), lon: base.lon + dx + base.span * 0.004 * breath + (r * (Math.cos(th) - 1)) / cos, lat: base.lat + dy + r * Math.sin(th) };
 }
 
 /**
@@ -1828,6 +2032,8 @@ export const Reel: React.FC<Props> = (p) => {
   const subs = React.useMemo(() => sb.subs ?? subtitlePages(sb, p), [sb, p]);
   const narrated = sb.voice.length > 0;
   const intents = sb.intents ?? [];
+  // video-1222: the beat's view inside the shot (director viewAt): a view that comes without a cut
+  const ev = shot.view + (shot.viewAt ?? []).filter((x) => f >= Math.round(x * fps)).length;
   const sayNow = (pred: (x: Intent) => boolean) => intents.filter((x) => x.beat === shot.beat && pred(x) && f >= Math.round(x.at * fps) - 2).pop();
   const titleLit = sayNow((x) => x.via === "title");
   const numberSaid = beat.kind === "number" ? intents.find((x) => x.beat === shot.beat && x.via === "beat" && x.kind === "number") : undefined;
@@ -1842,13 +2048,15 @@ export const Reel: React.FC<Props> = (p) => {
       ) : (
         <MapStage look={look} frame={STAGE} theme={DIVAN} f={f} dim={dim} bleed>
           <SeaDetail />
+          {/* constant-set-1212 r3: the table lights where each narrated event happens (under the marks, the plates and scrims) */}
+          {!inLoop && sb.intents ? <EventGlow p={p} sb={sb} f={f} look={look} dim={dim} /> : null}
           <MapMarks list={marks} f={f} span={look.span} scale={!inLoop && beat.kind === "map"} refLook={refLookOf(sb, shot.beat)} over={[...(!inLoop && beat.kind === "poll" ? [POLL_BOX] : []), ...(lb ? [lb] : [])]} focus={focusOn} track={reelTrack(p, sb)} />
         </MapStage>
       )}
       {/* upgrade-1204: the AI plates (Veo map-table objects) over the stage, full bleed; every word stays code, on top */}
       {runs.map((r, i) => (
         <Sequence key={`plate-${i}`} from={r.from} durationInFrames={r.len}>
-          <PlateLayer run={r} fps={fps} />
+          <PlateLayer run={r} fps={fps} through={!sb.intents || r.loop ? undefined : r.dim ? "in" : r.beat === 0 && r.from + r.len < sb.total - LOOP ? "out" : undefined} />
         </Sequence>
       ))}
       {/* the scrims: the map runs under the header and the caption, darkened there so their words read */}
@@ -1856,17 +2064,17 @@ export const Reel: React.FC<Props> = (p) => {
       <div style={{ position: "absolute", left: 0, top: 1330, width: 1080, height: 590, background: "linear-gradient(0deg, rgba(22,32,50,0.95) 0%, rgba(22,32,50,0.75) 60%, rgba(22,32,50,0) 100%)" }} />
       {plateOn ? <AiChip k={1} /> : null}
       {lb && !plateOn && !narrated ? <LegendPanel items={legendItems} tOf={discT} hitOf={discHit} focus={focusOn} /> : null}
-      {flash > 0 && !plateOn ? <div style={{ position: "absolute", inset: 0, boxShadow: `inset 0 0 ${160 + 120 * flash}px rgba(255,77,64,${0.55 * flash})` }} /> : null}
+      {flash > 0 && !plateOn && !sb.intents ? <div style={{ position: "absolute", inset: 0, boxShadow: `inset 0 0 ${160 + 120 * flash}px rgba(255,77,64,${0.55 * flash})` }} /> : null}
       {!inLoop && beat.kind === "flags" ? <FlagsOnMap b={beat} local={beatLocal} look={look} f={f} /> : null}
       {/* the picture of this shot, over the dimmed map */}
       <div style={push}>
-      {!inLoop && beat.kind === "chart" && !beat.chart.place ? <Chart chart={beat.chart} k={interpolate(beatLocal, [6, Math.max(20, sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + s.dur, 0) * fps * 0.72)], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) })} f={f} showSource={shot.view >= 1} /> : null}
+      {!inLoop && beat.kind === "chart" && !beat.chart.place ? <Chart chart={beat.chart} k={interpolate(beatLocal, [6, Math.max(20, sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + s.dur, 0) * fps * 0.72)], [0, 1], { ...clamp, easing: Easing.inOut(Easing.cubic) })} f={f} showSource={ev >= 1} /> : null}
       {propId && propId !== "seal" && (beat.kind !== "gauge" || inLoop) ? <PropSlot id={propId} kind={inLoop ? "hook" : beat.kind} acts={propActs} f={f} opacity={inLoop ? loopK : 1} /> : null}
-      {!inLoop && beat.kind === "number" ? <NumberPic b={beat} local={beatLocal} view={shot.view} withProp={Boolean(propId)} onPlate={plateOn} countAt={numberSaid ? Math.max(0, Math.round(numberSaid.at * fps) - beatStart - 2) : 0} /> : null}
-      {!inLoop && beat.kind === "road" ? <RoadPic b={beat} local={beatLocal} view={roadOnMap ? Math.max(1, shot.view) : shot.view} f={f} aiLabel={p.ai_label} onMap={roadOnMap} bigProp={Boolean(propId)} /> : null}
+      {!inLoop && beat.kind === "number" ? <NumberPic b={beat} local={beatLocal} view={ev} withProp={Boolean(propId)} onPlate={plateOn} countAt={numberSaid ? Math.max(0, Math.round(numberSaid.at * fps) - beatStart - 2) : 0} /> : null}
+      {!inLoop && beat.kind === "road" ? <RoadPic b={beat} local={beatLocal} view={roadOnMap ? Math.max(1, ev) : ev} f={f} aiLabel={p.ai_label} onMap={roadOnMap} bigProp={Boolean(propId)} /> : null}
       {!inLoop && beat.kind === "flags" && !lookFlags ? <FlagsPic b={beat} local={beatLocal} /> : null}
       {!inLoop && beat.kind === "poll" ? <PollPic b={beat} local={beatLocal} view={shot.view} f={f} badge={p.badge} len={sb.shots.filter((s) => s.beat === shot.beat).reduce((n, s) => n + Math.round(s.dur * fps), 0)} optAt={optAt} /> : null}
-      {!inLoop && beat.kind === "demand" ? <DemandPic b={beat} local={beatLocal} view={shot.view} color={demandColor} /> : null}
+      {!inLoop && beat.kind === "demand" ? <DemandPic b={beat} local={beatLocal} view={ev} color={demandColor} /> : null}
       </div>
       {/* the pictures that stand on the map itself, outside the push (round 3) */}
       {!inLoop && beat.kind === "gauge" ? <GaugePic b={beat} local={beatLocal} f={f} look={look} lines={desk ? {} : roadLines(p)} desk={desk} /> : null}
@@ -1931,7 +2139,8 @@ export function plateRuns(p: ReelContent, sb: Storyboard): PlateRun[] {
   const out: PlateRun[] = [];
   const fps = sb.fps;
   p.beats.forEach((b, bi) => {
-    if (!b.plate) return;
+    // constant-set-1212: on a narrated Reel only the hook plays its plate (the table at eye level); the rest is the table
+    if (!b.plate || (sb.intents && b.kind !== "hook")) return;
     const shots = sb.shots.filter((s) => s.beat === bi);
     if (!shots.length) return;
     const a = Math.round(shots[0].start * fps);
@@ -1984,16 +2193,22 @@ const AiChip: React.FC<{ k: number }> = ({ k }) => (
 );
 
 /** One AI plate, full bleed: the clip's clean range under a slow push (it never holds), graded to the night desk. */
-const PlateLayer: React.FC<{ run: PlateRun; fps: number }> = ({ run, fps }) => {
+/** constant-set-1212: frames of the push-through where the set changes (the plate's table at eye level <-> the map table from above). */
+export const PUSH_THROUGH = 14;
+const PlateLayer: React.FC<{ run: PlateRun; fps: number; through?: "out" | "in" }> = ({ run, fps, through }) => {
   const f = useCurrentFrame();
+  // the camera pushes on through the plate into the map at the hook's end, and pulls back out of the map into it for the
+  // close: never a cut between the two looks of the one table (Ali: «enghad ja b ja nashe»)
+  const e = through === "out" ? interpolate(f, [run.len - PUSH_THROUGH, run.len], [0, 1], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.bezier(0.37, 0, 0.63, 1) })
+    : through === "in" ? interpolate(f, [0, PUSH_THROUGH], [1, 0], { extrapolateLeft: "clamp", extrapolateRight: "clamp", easing: Easing.bezier(0.37, 0, 0.63, 1) }) : 0;
   // a slow push over the run (2–4 %/s of drift on top of the clip's own camera), so a still stretch of a clip still moves
   const s = 1.02 + Math.min(0.08, (0.03 * f) / fps);
   // the loop tail is pushed like frame 0 is (the push of the hook at its start), so the last frame matches the first
   const scale = run.loop ? 1.02 + (0.03 * (f - run.len)) / fps : s;
   const sh = run.shift ?? 0;
   return (
-    <AbsoluteFill style={{ overflow: "hidden" }}>
-      <AbsoluteFill style={{ transform: `translateY(${sh}px) scale(${Math.max(1.0, scale) * (1 + (2 * Math.abs(sh)) / 1920)})`, transformOrigin: "50% 55%", filter: `saturate(0.9) contrast(1.04) brightness(${run.dim ? 0.62 : 0.96})` }}>
+    <AbsoluteFill style={{ overflow: "hidden", opacity: 1 - e }}>
+      <AbsoluteFill style={{ transform: `translateY(${sh}px) scale(${Math.max(1.0, scale) * (1 + (2 * Math.abs(sh)) / 1920) * (1 + 0.28 * e)})`, transformOrigin: "50% 55%", filter: `saturate(0.9) contrast(1.04) brightness(${run.dim ? 0.62 : 0.96})` }}>
         <OffthreadVideo src={staticFile(run.src)} startFrom={Math.round(run.clipAt * fps)} playbackRate={run.rate} muted style={{ width: 1080, height: 1920, objectFit: "cover" }} />
       </AbsoluteFill>
     </AbsoluteFill>

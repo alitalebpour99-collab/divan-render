@@ -13,13 +13,17 @@ import { nearestGap } from "../src/map-engine/world.ts";
 
 const read = (name) => JSON.parse(fs.readFileSync(new URL(`../samples/${name}.json`, import.meta.url), "utf8"));
 
+// constant-set-1212: these drafts were written for 1-2 s cuts. Every other check passes; the new gates refuse them where
+// their picture would stand still for over 2 s with no cut to hide it (a hook with no plate and nothing moving) or two
+// beats share nothing (table3: Iran, then Beijing and Moscow): a writer rewrites such a draft before any spend
+const REFUSED = { "divan-strait": ["narration"], "divan-table3": ["narration", "related"], "divan-today": ["narration"] };
 for (const name of ["divan-strait", "divan-table3", "divan-today"]) {
-  test(`${name}: every storyboard check passes, every shot 1–2 s`, () => {
+  test(`${name}: every storyboard check but the constant-set ones passes, every shot 2.5–5 s`, () => {
     const c = read(name);
     const sb = direct(c, []);
     const failed = storyboardChecks(c, sb).filter((x) => !x.ok);
-    assert.deepEqual(failed, [], failed.map((x) => x.detail).join("; "));
-    for (const s of sb.shots) assert.ok(s.dur >= 0.99 && s.dur <= 2.01, `shot ${s.n} lasts ${s.dur}`);
+    assert.deepEqual(failed.map((x) => x.id).sort(), REFUSED[name].slice().sort(), failed.map((x) => x.detail).join("; "));
+    for (const s of sb.shots) assert.ok(s.dur >= 2.49 && s.dur <= 5.01, `shot ${s.n} lasts ${s.dur}`);
     assert.equal(Math.round((sb.shots.at(-1).start + sb.shots.at(-1).dur) * sb.fps), sb.total);
   });
 }
@@ -29,8 +33,10 @@ test("the old card props become a storyboard of the one style", () => {
   assert.equal(c.engine, "storyboard");
   assert.equal(c.beats.filter((b) => b.kind === "road").length, 3);
   const sb = direct(c, []);
-  assert.ok(sb.shots.every((s) => s.dur >= 0.99 && s.dur <= 2.01));
-  assert.ok(sb.shots.filter((s) => s.picture.layer === "road").length >= 9, "each road in three views");
+  assert.ok(sb.shots.every((s) => s.dur >= 2.49 && s.dur <= 5.01));
+  // constant-set-1212: a road gets as many shots as its line fills at 2.5 s each (was three views of 1-2 s each)
+  const roads = c.beats.map((b, i) => (b.kind === "road" ? i : -1)).filter((i) => i >= 0);
+  assert.ok(roads.every((i) => sb.shots.some((s) => s.beat === i && s.picture.layer === "road")), "each road has its shot");
 });
 
 test("the novelty rules keep the concept least like the recent videos", () => {

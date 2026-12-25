@@ -107,8 +107,8 @@ export function checksOf(p: DecisionProps, scenes: Scene[], voice: { from: numbe
   add("sources", sourced, "every fact and piece of evidence has its source", "یک واقعیت یا سند منبع ندارد");
   const all = [p.kicker, p.hook.l1, p.hook.l2, p.role ?? "", p.ask.q, ...(p.facts ?? []).flatMap((f) => [f.big, f.text, f.source]), ...p.cards.flatMap((c) => [c.title, c.seal ?? "", ...c.rows.flatMap((r) => [r.label, r.text, r.sub ?? ""])])];
   add("no-dot", !all.some((s) => DOT.test(s)), "no «·» or «|» beside Persian", "کنار متن فارسی «·» یا «|» آمده است");
-  // the AI advisors are labelled as AI, on every card
-  if (p.variant === "council") add("ai-label", p.cards.every((c) => /هوش مصنوعی/.test(`${c.seal ?? ""} ${c.title}`)), "every advisor labelled as AI", "مشاوران هوش مصنوعی برچسب ندارند");
+  // the analysis is labelled as made with AI once, on its first card (Ali, 25 Dec 2026), not on every card
+  if (p.variant === "council") add("ai-label", /هوش مصنوعی/.test(`${p.kicker} ${p.cards[0]?.seal ?? ""} ${p.cards[0]?.title ?? ""}`), "the first card says that the analysis is made with AI", "اولین کارت نمی‌گوید تحلیل با هوش مصنوعی است");
   // the motion: every scene's pieces are in before the scene leaves, the chart's pen ends with time to read it
   const short = scenes.filter((s) => s.cue.startsWith("c") && s.len < ROW_AT(2) + ROW_IN + CARD_OUT + 30);
   add("motion-cards", !short.length, short.length ? `scenes too short for their rows: ${short.map((s) => s.cue).join(", ")}` : "every card's rows are in a second before it leaves", "خط‌های یک کارت پیش از رفتنش کامل نمی‌شوند");

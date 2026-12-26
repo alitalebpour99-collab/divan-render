@@ -2185,7 +2185,7 @@ export function plateRuns(p: ReelContent, sb: Storyboard): PlateRun[] {
 }
 
 /** The AI chip (ahura-video-qc G9): on every frame an AI plate is seen, 36 px, top left of the safe area, never over words. */
-export const AI_VIDEO_LABEL = "ویدیو: هوش مصنوعی";
+export const AI_VIDEO_LABEL = "تصویر با هوش مصنوعی";
 const AiChip: React.FC<{ k: number }> = ({ k }) => (
   <div style={{ position: "absolute", top: 240, left: L, direction: "rtl", fontFamily: VAZIR, fontWeight: 700, fontSize: 36, color: ROOM.paper, background: "rgba(13,19,34,0.72)", border: `2px solid ${ROOM.mute}`, borderRadius: 999, padding: "2px 18px", opacity: k }}>
     {AI_VIDEO_LABEL}
@@ -2301,7 +2301,7 @@ function colorOfA3(p: ReelContent, a3: string): string {
 }
 
 /** round 2: the AI label is said once, as a chip beside the kicker while the roads (Divan's analysis) are on screen */
-const shortAi = (s?: string) => (s ? (s.includes("هوش مصنوعی") ? "تحلیل دیوان، هوش مصنوعی" : s) : "");
+const shortAi = (s?: string) => (s ? (s.includes("هوش مصنوعی") ? "تحلیل با هوش مصنوعی" : s) : "");
 const Hud: React.FC<{ p: ReelContent; f: number; active: number; roads: { key: string; color: string }[]; after: boolean; ai?: string }> = ({ p, f, active, roads, after, ai }) => (
   <div style={{ position: "absolute", top: 236, left: L, width: COLW, direction: "rtl", display: "flex", alignItems: "center", gap: 18, fontFamily: VAZIR }}>
     <div style={{ background: ROOM.amber, color: ROOM.bg, fontWeight: 800, fontSize: 40, padding: "6px 24px", borderRadius: 999, whiteSpace: "nowrap", flex: "none" }}>{p.kicker}</div>

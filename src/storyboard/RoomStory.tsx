@@ -21,7 +21,7 @@ export const RoomStory: React.FC<StoryIn> = (p) => {
       <div style={{ position: "absolute", top: 300, left: 90, width: 900, direction: "rtl", fontFamily: VAZIR }}>
         <div style={{ display: "inline-block", background: ROOM.amber, color: ROOM.bg, fontWeight: 800, fontSize: 52, padding: "8px 30px", borderRadius: 999, opacity: k(0) }}>{p.kicker}</div>
         <div style={{ fontWeight: 800, fontSize: 84, color: ROOM.paper, lineHeight: 1.3, marginTop: 30, opacity: k(8), transform: `translateY(${(1 - k(8)) * 30}px)` }}>{p.title}</div>
-        {p.ai ? <div style={{ fontWeight: 600, fontSize: 40, color: ROOM.mute, marginTop: 18, opacity: k(20) }}>تحلیل دیوان، با هوش مصنوعی</div> : null}
+        {p.ai ? <div style={{ fontWeight: 600, fontSize: 40, color: ROOM.mute, marginTop: 18, opacity: k(20) }}>تحلیل با هوش مصنوعی</div> : null}
       </div>
       <div style={{ position: "absolute", top: 1480, left: 90, width: 900, direction: "rtl", fontFamily: VAZIR, opacity: k(60) }}>
         <div style={{ fontWeight: 800, fontSize: 64, color: ROOM.amber }}>ویدیوی تازه در صفحه</div>
